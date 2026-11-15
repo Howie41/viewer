@@ -29,3 +29,15 @@ Thumbs.db
 
 # TS 增量缓存
 *.tsbuildinfo
+
+# 本地测试与部署凭据
+/tests/
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
