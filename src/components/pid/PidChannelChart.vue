@@ -4,19 +4,26 @@ import { useTheme } from 'vuetify'
 import * as echarts from 'echarts/core'
 import {
   DataZoomComponent,
+  GraphicComponent,
   GridComponent,
   LegendComponent,
+  LegendScrollComponent,
   TooltipComponent,
 } from 'echarts/components'
 import { LineChart } from 'echarts/charts'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
-import type { MonitorSample } from '@/stores/pid'
+import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
+import type { MonitorChannel, MonitorSample } from '@/stores/pid'
+import type { PidYAxisRange } from '@/stores/pidMonitorPreferences'
+import { buildSeriesData, findNearestSample, sliceChartSamples } from './pidChartSamples'
 
 echarts.use([
   DataZoomComponent,
+  GraphicComponent,
   GridComponent,
   LegendComponent,
+  LegendScrollComponent,
   TooltipComponent,
   LineChart,
   CanvasRenderer,
@@ -24,81 +31,58 @@ echarts.use([
 
 const props = withDefaults(
   defineProps<{
-    channelId: number
-    canSelectPid?: boolean
-    canTunePid?: boolean
-    pidId: number
-    pidName?: string
-    revision: number
-    samples: MonitorSample[]
-    historyDurationMs?: number
-    timeWindowMs?: number
+    channels: readonly MonitorChannel[]
+    title: string
+    subtitle?: string
+    combined?: boolean
+    paused?: boolean
+    followRequest: number
+    historyDurationMs: number
+    timeWindowMs: number
+    yAxisRange?: PidYAxisRange
   }>(),
-  {
-    canSelectPid: false,
-    canTunePid: false,
-    historyDurationMs: 10 * 60_000,
-    pidName: '',
-    timeWindowMs: 30_000,
-  },
+  { subtitle: '', combined: false, paused: false, yAxisRange: undefined },
 )
-const emit = defineEmits<{
-  selectPid: [channelId: number]
-  tunePid: [pidId: number]
-}>()
 
-const unusedPidId = 0xff
+const emit = defineEmits<{ 'update:paused': [paused: boolean] }>()
+
 const minimumTimeWindowMs = 100
 const pointsPerPixel = 2
 const viewportOverscanRatio = 2
+const channelColors = ['#5470c6', '#d05b31', '#3d9366', '#a45fa2']
+const valueKeys = ['ref', 'measure'] as const
+type ValueKey = (typeof valueKeys)[number]
+
 const theme = useTheme()
 const chartElement = ref<HTMLDivElement>()
-const paused = ref(false)
 const followingLatest = ref(true)
 const expanded = ref(false)
 const visibleDurationMs = ref(props.timeWindowMs)
-const active = computed(() => props.pidId !== unusedPidId)
+const activeChannels = computed(() => props.channels.filter(({ pidId }) => pidId !== UNUSED_PID_ID))
+const active = computed(() => activeChannels.value.length > 0)
 const isDark = computed(() => theme.global.current.value.dark)
+
 let chart: echarts.ECharts | undefined
 let resizeObserver: ResizeObserver | undefined
 let resizeFrame: number | undefined
 let dataZoomFrame: number | undefined
 let pendingDataZoomEvent: unknown
-let displayedSamples: MonitorSample[] = []
+const displayedSamples = new Map<number, MonitorSample[]>()
+let selectedSeries: Record<string, boolean> = {}
 let historyStartTimestamp = 0
 let latestTimestamp = 0
 let viewStartTimestamp = 0
 let viewEndTimestamp = 0
 
-function findWindowStart(samples: MonitorSample[], minimumTimestamp: number) {
-  let low = 0
-  let high = samples.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    const sample = samples[middle]
-    if (sample && sample.timestamp < minimumTimestamp) low = middle + 1
-    else high = middle
-  }
-  return low
-}
-
-function findWindowEnd(samples: MonitorSample[], maximumTimestamp: number) {
-  let low = 0
-  let high = samples.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    const sample = samples[middle]
-    if (sample && sample.timestamp <= maximumTimestamp) low = middle + 1
-    else high = middle
-  }
-  return low
-}
-
 function syncData() {
-  const firstTick = props.samples[0]?.timestamp
-  const lastTick = props.samples.at(-1)?.timestamp
-  if (firstTick === undefined || lastTick === undefined) {
-    displayedSamples = []
+  displayedSamples.clear()
+  const ranges = activeChannels.value.flatMap((channel) => {
+    const first = channel.samples[0]?.timestamp
+    const last = channel.samples.at(-1)?.timestamp
+    if (first === undefined || last === undefined) return []
+    return [{ channel, start: Math.max(first, last - props.historyDurationMs), end: last }]
+  })
+  if (ranges.length === 0) {
     historyStartTimestamp = 0
     latestTimestamp = 0
     viewStartTimestamp = 0
@@ -106,10 +90,10 @@ function syncData() {
     return
   }
 
-  historyStartTimestamp = Math.max(firstTick, lastTick - props.historyDurationMs)
-  latestTimestamp = lastTick
+  historyStartTimestamp = Math.min(...ranges.map(({ start }) => start))
+  latestTimestamp = Math.max(...ranges.map(({ end }) => end))
   visibleDurationMs.value = Math.max(minimumTimeWindowMs, visibleDurationMs.value)
-  if (followingLatest.value || viewEndTimestamp === 0) {
+  if (followingLatest.value) {
     viewEndTimestamp = latestTimestamp
   } else {
     const minimumViewEnd = Math.min(
@@ -121,79 +105,58 @@ function syncData() {
 
   viewStartTimestamp = Math.max(historyStartTimestamp, viewEndTimestamp - visibleDurationMs.value)
   const overscanDuration = visibleDurationMs.value * viewportOverscanRatio
-  const bufferedStartTimestamp = Math.max(
-    historyStartTimestamp,
-    viewStartTimestamp - overscanDuration,
-  )
-  const bufferedEndTimestamp = Math.min(latestTimestamp, viewEndTimestamp + overscanDuration)
-
-  const startIndex = Math.max(0, findWindowStart(props.samples, bufferedStartTimestamp) - 1)
-  const endIndex = Math.min(
-    props.samples.length,
-    findWindowEnd(props.samples, bufferedEndTimestamp) + 1,
-  )
-  displayedSamples = props.samples.slice(startIndex, endIndex)
-}
-
-function buildSeriesData(valueKey: 'ref' | 'measure') {
-  const maxPoints = Math.max(200, Math.floor((chart?.getWidth() ?? 800) * pointsPerPixel))
-  if (displayedSamples.length <= maxPoints) {
-    return displayedSamples.map((sample) => [sample.timestamp, sample[valueKey]])
-  }
-
-  const data: number[][] = []
-  const bucketCount = Math.max(1, Math.floor((maxPoints - 2) / 2))
-  const bucketSize = (displayedSamples.length - 2) / bucketCount
-  data.push([displayedSamples[0]!.timestamp, displayedSamples[0]![valueKey]])
-
-  for (let bucket = 0; bucket < bucketCount; bucket += 1) {
-    const start = 1 + Math.floor(bucket * bucketSize)
-    const end = Math.min(displayedSamples.length - 1, 1 + Math.floor((bucket + 1) * bucketSize))
-    let minimumIndex = start
-    let maximumIndex = start
-
-    for (let index = start + 1; index < end; index += 1) {
-      const sample = displayedSamples[index]!
-      if (sample[valueKey] < displayedSamples[minimumIndex]![valueKey]) minimumIndex = index
-      if (sample[valueKey] > displayedSamples[maximumIndex]![valueKey]) maximumIndex = index
-    }
-
-    for (const index of [minimumIndex, maximumIndex].sort((left, right) => left - right)) {
-      const sample = displayedSamples[index]!
-      if (sample.timestamp === data.at(-1)?.[0]) continue
-      data.push([sample.timestamp, sample[valueKey]])
+  for (const { channel, start, end } of ranges) {
+    const bufferedStart = Math.max(start, viewStartTimestamp - overscanDuration)
+    const bufferedEnd = Math.min(end, viewEndTimestamp + overscanDuration)
+    if (bufferedStart <= bufferedEnd) {
+      displayedSamples.set(
+        channel.id,
+        sliceChartSamples(channel.samples, bufferedStart, bufferedEnd),
+      )
     }
   }
-
-  const lastSample = displayedSamples.at(-1)!
-  if (data.at(-1)?.[0] !== lastSample.timestamp) {
-    data.push([lastSample.timestamp, lastSample[valueKey]])
-  }
-  return data
 }
 
-function findNearestSample(timestamp: number) {
-  if (displayedSamples.length === 0) return undefined
-  const index = findWindowStart(displayedSamples, timestamp)
-  const before = displayedSamples[Math.max(0, index - 1)]
-  const after = displayedSamples[Math.min(displayedSamples.length - 1, index)]
-  if (!before) return after
-  if (!after) return before
-  return timestamp - before.timestamp <= after.timestamp - timestamp ? before : after
+function seriesName(channelId: number, key: ValueKey) {
+  return props.combined ? `通道 ${channelId} ${key}` : key
+}
+
+function seriesColor(channelId: number, key: ValueKey) {
+  return props.combined
+    ? (channelColors[channelId] ?? '#5470c6')
+    : key === 'ref'
+      ? '#5470c6'
+      : '#91cc75'
 }
 
 function formatTooltip(params: unknown) {
-  const entries = Array.isArray(params) ? params : [params]
-  const firstEntry = entries[0] as { axisValue?: number | string } | undefined
-  const timestamp = Number(firstEntry?.axisValue)
-  const sample = Number.isFinite(timestamp) ? findNearestSample(timestamp) : undefined
-  if (!sample) return ''
+  const entry = (Array.isArray(params) ? params[0] : params) as { axisValue?: number } | undefined
+  const timestamp = Number(entry?.axisValue)
+  if (!Number.isFinite(timestamp)) return ''
 
-  return [
-    `<strong>${sample.timestamp.toLocaleString()} ms</strong>`,
-    `<span style="color:#5470c6">●</span> ref&nbsp;&nbsp;&nbsp;${sample.ref.toFixed(2)}`,
-    `<span style="color:#91cc75">●</span> measure&nbsp;&nbsp;&nbsp;${sample.measure.toFixed(2)}`,
-  ].join('<br>')
+  const lines: string[] = []
+  for (const [id, samples] of displayedSamples) {
+    const sample = findNearestSample(samples, timestamp)
+    if (!sample) continue
+    if (
+      props.combined &&
+      (timestamp < samples[0]!.timestamp || timestamp > samples.at(-1)!.timestamp)
+    ) {
+      continue
+    }
+    for (const key of valueKeys) {
+      const name = seriesName(id, key)
+      if (selectedSeries[name] === false) continue
+      const color = seriesColor(id, key)
+      lines.push(
+        `<span style="color:${color}">●</span> ${name}&nbsp;&nbsp;${sample[key].toFixed(2)}`,
+      )
+    }
+  }
+
+  return lines.length
+    ? [`<strong>${timestamp.toLocaleString()} ms</strong>`, ...lines].join('<br>')
+    : ''
 }
 
 function formatDuration(durationMs: number) {
@@ -203,26 +166,26 @@ function formatDuration(durationMs: number) {
 }
 
 function getSeriesOption() {
-  return active.value
-    ? [
-        {
-          name: 'ref',
-          type: 'line',
-          showSymbol: false,
-          lineStyle: { type: 'dashed', width: 1.5 },
-          animation: false,
-          data: buildSeriesData('ref'),
+  const maxPoints = Math.max(200, Math.floor((chart?.getWidth() ?? 800) * pointsPerPixel))
+  return activeChannels.value.flatMap(({ id }) =>
+    valueKeys.map((key) => {
+      const color = seriesColor(id, key)
+      return {
+        id: `${id}-${key}`,
+        name: seriesName(id, key),
+        type: 'line',
+        showSymbol: false,
+        lineStyle: {
+          color,
+          type: key === 'ref' ? 'dashed' : 'solid',
+          width: key === 'ref' ? 1.5 : 2,
         },
-        {
-          name: 'measure',
-          type: 'line',
-          showSymbol: false,
-          smooth: false,
-          animation: false,
-          data: buildSeriesData('measure'),
-        },
-      ]
-    : []
+        itemStyle: { color },
+        animation: false,
+        data: buildSeriesData(displayedSamples.get(id) ?? [], key, maxPoints),
+      }
+    }),
+  )
 }
 
 function getChartOption(): EChartsCoreOption {
@@ -234,21 +197,24 @@ function getChartOption(): EChartsCoreOption {
 
   return {
     animation: false,
-    tooltip: active.value
-      ? {
-          trigger: 'axis',
-          axisPointer: { type: 'cross', snap: true },
-          formatter: formatTooltip,
-          confine: true,
-        }
-      : undefined,
+    tooltip: {
+      show: active.value,
+      trigger: 'axis',
+      axisPointer: { type: 'cross', snap: true },
+      formatter: formatTooltip,
+      confine: true,
+    },
     legend: {
+      type: props.combined ? 'scroll' : 'plain',
       show: active.value,
       top: 0,
       right: 8,
-      data: ['ref', 'measure'],
+      left: props.combined ? 8 : undefined,
+      data: activeChannels.value.flatMap(({ id }) => valueKeys.map((key) => seriesName(id, key))),
       textStyle: { color: textColor },
+      pageTextStyle: { color: textColor },
     },
+
     grid: { left: 52, right: 20, top: 40, bottom: 48 },
     dataZoom: active.value
       ? [
@@ -284,7 +250,14 @@ function getChartOption(): EChartsCoreOption {
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: textColor },
+      min: props.yAxisRange?.min ?? null,
+      max: props.yAxisRange?.max ?? null,
+      scale: !props.yAxisRange,
+      axisLabel: {
+        color: textColor,
+        showMinLabel: props.yAxisRange ? true : null,
+        showMaxLabel: props.yAxisRange ? true : null,
+      },
       axisLine: { lineStyle: { color: axisColor } },
       splitLine: { lineStyle: { color: splitLineColor } },
     },
@@ -296,7 +269,7 @@ function getChartOption(): EChartsCoreOption {
             left: 'center',
             top: 'middle',
             style: {
-              text: '未绑定 PID 实例',
+              text: props.combined ? '四个通道均未绑定 PID 实例' : '未绑定 PID 实例',
               fill: textColor,
               fontSize: 14,
             },
@@ -309,7 +282,7 @@ function getChartOption(): EChartsCoreOption {
 function renderChart() {
   chart?.setOption(getChartOption(), {
     lazyUpdate: true,
-    replaceMerge: ['series'],
+    replaceMerge: ['series', 'graphic', 'dataZoom'],
   })
 }
 
@@ -323,15 +296,26 @@ function renderVisibleSeries() {
   )
 }
 
+function followLatest() {
+  if (dataZoomFrame !== undefined) window.cancelAnimationFrame(dataZoomFrame)
+  dataZoomFrame = undefined
+  pendingDataZoomEvent = undefined
+  followingLatest.value = true
+  syncData()
+  renderChart()
+}
+
 function togglePlayback() {
-  if (paused.value || !followingLatest.value) {
-    paused.value = false
-    followingLatest.value = true
-    syncData()
-    renderChart()
+  if (props.paused || !followingLatest.value) {
+    emit('update:paused', false)
+    followLatest()
     return
   }
-  paused.value = true
+  emit('update:paused', true)
+}
+
+function handleLegendSelection(event: unknown) {
+  selectedSeries = (event as { selected: Record<string, boolean> }).selected
 }
 
 function applyDataZoom(event: unknown) {
@@ -403,24 +387,25 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 watch(
-  () => props.revision,
-  () => {
-    if (paused.value || !followingLatest.value) return
-    syncData()
-    renderChart()
-  },
-  { immediate: true },
-)
-watch(
-  () => props.pidId,
-  () => {
-    paused.value = false
-    followingLatest.value = true
-    viewEndTimestamp = 0
-    syncData()
-    renderChart()
+  () => props.channels,
+  (channels, previous) => {
+    const bindingChanged = channels.some(
+      (channel, index) => channel.pidId !== previous[index]?.pidId,
+    )
+    if (bindingChanged && !props.combined) {
+      followLatest()
+    } else if (
+      bindingChanged ||
+      (followingLatest.value && channels.some((channel, index) => channel !== previous[index]))
+    ) {
+      syncData()
+      renderChart()
+    }
   },
 )
+watch(() => props.followRequest, followLatest)
+syncData()
+
 watch(
   () => props.timeWindowMs,
   (duration) => {
@@ -436,7 +421,7 @@ watch(
     renderChart()
   },
 )
-watch(isDark, renderChart)
+watch([isDark, () => props.yAxisRange], renderChart)
 
 onMounted(async () => {
   await nextTick()
@@ -447,6 +432,7 @@ onMounted(async () => {
     useDirtyRect: true,
   })
   chart.on('datazoom', handleDataZoom)
+  chart.on('legendselectchanged', handleLegendSelection)
   resizeObserver = new ResizeObserver(() => {
     if (resizeFrame !== undefined) return
     resizeFrame = window.requestAnimationFrame(() => {
@@ -466,6 +452,7 @@ onBeforeUnmount(() => {
   if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame)
   if (dataZoomFrame !== undefined) window.cancelAnimationFrame(dataZoomFrame)
   chart?.off('datazoom', handleDataZoom)
+  chart?.off('legendselectchanged', handleLegendSelection)
   chart?.dispose()
 })
 </script>
@@ -474,26 +461,10 @@ onBeforeUnmount(() => {
   <div v-if="expanded" class="channel-chart-scrim" @click="expanded = false" />
   <v-card :class="{ 'channel-chart--expanded': expanded }">
     <v-card-title class="d-flex align-center">
-      <span>通道 {{ channelId }}</span>
+      <span>{{ title }}</span>
       <v-spacer />
-      <v-btn
-        icon="mdi-tune"
-        aria-label="调节 PID 参数"
-        title="调节 PID 参数"
-        :disabled="!canTunePid || !active"
-        size="small"
-        variant="text"
-        @click="emit('tunePid', pidId)"
-      />
-      <v-btn
-        icon="mdi-list-box-outline"
-        aria-label="选择 PID 实例"
-        title="选择 PID 实例"
-        :disabled="!canSelectPid"
-        size="small"
-        variant="text"
-        @click="emit('selectPid', channelId)"
-      />
+      <slot name="actions" />
+
       <v-btn
         :icon="expanded ? 'mdi-fullscreen-exit' : 'mdi-fullscreen'"
         :aria-label="expanded ? '退出视口放大' : '放大到视口'"
@@ -503,6 +474,7 @@ onBeforeUnmount(() => {
         @click="toggleExpanded"
       />
       <v-btn
+        v-if="!combined"
         :icon="paused || !followingLatest ? 'mdi-play' : 'mdi-pause'"
         :aria-label="paused || !followingLatest ? '回到最新数据并继续' : '暂停图表'"
         :title="paused || !followingLatest ? '回到最新数据并继续' : '暂停图表'"
@@ -513,20 +485,22 @@ onBeforeUnmount(() => {
       />
     </v-card-title>
     <v-card-subtitle>
-      {{
-        active
-          ? `PID ID：${pidId}${pidName ? ` · ${pidName}` : ''} · 窗口 ${formatDuration(
-              visibleDurationMs,
-            )}${paused ? ' · 已暂停' : followingLatest ? ' · 实时跟随' : ' · 历史回看'}`
-          : '未使用（PID ID：0xFF）'
-      }}
+      {{ subtitle }}
+      <template v-if="active">
+        · 窗口 {{ formatDuration(visibleDurationMs) }} ·
+        {{ paused ? '已暂停' : followingLatest ? '实时跟随' : '历史回看' }}
+      </template>
     </v-card-subtitle>
+
     <v-card-text class="chart-body pa-2">
-      <v-responsive class="chart-responsive" :aspect-ratio="expanded ? undefined : 16 / 7">
+      <v-responsive
+        class="chart-responsive"
+        :aspect-ratio="expanded ? undefined : combined ? 16 / 6 : 16 / 7"
+      >
         <div
           ref="chartElement"
           class="h-100 w-100"
-          :aria-label="`通道 ${channelId} 图表，可使用滚轮缩放时间轴并拖动平移`"
+          :aria-label="`${title}图表，可使用滚轮缩放时间轴并拖动平移`"
         />
       </v-responsive>
     </v-card-text>

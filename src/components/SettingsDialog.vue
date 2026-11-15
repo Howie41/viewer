@@ -10,6 +10,8 @@ import {
   useDebugLogStore,
 } from '@/stores/debugLog'
 import { maximumHistoryDurationMs, minimumHistoryDurationMs, usePidStore } from '@/stores/pid'
+import { isValidPidYAxisRange, usePidMonitorPreferencesStore } from '@/stores/pidMonitorPreferences'
+import type { PidMonitorLayout, PidYAxisMode } from '@/stores/pidMonitorPreferences'
 import { useToastStore } from '@/stores/toast'
 
 const props = defineProps<{
@@ -20,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const pidStore = usePidStore()
+const monitorPreferences = usePidMonitorPreferencesStore()
 const log = useDebugLogStore()
 const toast = useToastStore()
 const theme = useTheme()
@@ -30,6 +33,19 @@ const themeOptions = [
 ] as const
 type ThemePreference = (typeof themeOptions)[number]['value']
 const themePreference = ref<ThemePreference>('system')
+const monitorLayoutOptions = [
+  { title: '分通道视图', value: 'split' },
+  { title: '混合视图', value: 'combined' },
+] as const
+const monitorLayout = ref<PidMonitorLayout>(monitorPreferences.layout)
+const yAxisModeOptions = [
+  { title: '实时自适应', value: 'auto' },
+  { title: '固定范围', value: 'fixed' },
+] as const
+const yAxisMode = ref<PidYAxisMode>(monitorPreferences.yAxis.mode)
+const yAxisMin = ref(String(monitorPreferences.yAxis.min))
+const yAxisMax = ref(String(monitorPreferences.yAxis.max))
+const yAxisError = ref('')
 const historyDurationSeconds = ref(pidStore.historyDurationMs / 1000)
 const testModeEnabled = ref(pidStore.testMode)
 const logLimit = ref(log.limit)
@@ -60,11 +76,23 @@ function saveSettings() {
     return
   }
 
+  let { min, max } = monitorPreferences.yAxis
+  if (yAxisMode.value === 'fixed') {
+    min = Number(yAxisMin.value.trim() || NaN)
+    max = Number(yAxisMax.value.trim() || NaN)
+    if (!isValidPidYAxisRange(min, max)) {
+      yAxisError.value = '请输入有效数值，且纵轴最小值必须小于最大值。'
+      return
+    }
+  }
+
   if (!pidStore.setTestMode(testModeEnabled.value)) {
     toast.show('连接或读取串口期间不能启用测试模式', 'warning')
     return
   }
   pidStore.setHistoryDurationMs(duration * 1000)
+  monitorPreferences.setLayout(monitorLayout.value)
+  monitorPreferences.setYAxis({ mode: yAxisMode.value, min, max })
   log.setLimit(limit)
   theme.change(themePreference.value)
   localStorage.setItem(themePreferenceStorageKey, themePreference.value)
@@ -79,12 +107,20 @@ watch(
     const activeTheme = theme.global.current.value.dark ? 'dark' : 'light'
     themePreference.value = theme.isSystem.value ? 'system' : activeTheme
     historyDurationSeconds.value = pidStore.historyDurationMs / 1000
+    monitorLayout.value = monitorPreferences.layout
+    yAxisMode.value = monitorPreferences.yAxis.mode
+    yAxisMin.value = String(monitorPreferences.yAxis.min)
+    yAxisMax.value = String(monitorPreferences.yAxis.max)
+    yAxisError.value = ''
     testModeEnabled.value = pidStore.testMode
     logLimit.value = log.limit
     logLimitError.value = ''
     errorMessage.value = ''
   },
 )
+watch([yAxisMode, yAxisMin, yAxisMax], () => {
+  yAxisError.value = ''
+})
 </script>
 
 <template>
@@ -123,6 +159,45 @@ watch(
 
         <v-divider class="my-4" />
         <h2 class="text-subtitle-1 font-weight-medium mb-2">PID 监视</h2>
+        <v-select
+          v-model="monitorLayout"
+          :items="monitorLayoutOptions"
+          label="图表视图"
+          class="mb-4"
+          hide-details
+        />
+        <v-select
+          v-model="yAxisMode"
+          :items="yAxisModeOptions"
+          label="纵轴数值范围"
+          class="mb-4"
+          hide-details
+        />
+        <v-row v-if="yAxisMode === 'fixed'" dense class="mb-2">
+          <v-col cols="6">
+            <v-text-field
+              v-model="yAxisMin"
+              label="纵轴最小值"
+              type="number"
+              step="any"
+              :error="Boolean(yAxisError)"
+              hide-details
+            />
+          </v-col>
+          <v-col cols="6">
+            <v-text-field
+              v-model="yAxisMax"
+              label="纵轴最大值"
+              type="number"
+              step="any"
+              :error="Boolean(yAxisError)"
+              hide-details
+            />
+          </v-col>
+          <v-col v-if="yAxisError" cols="12">
+            <div class="text-error text-caption" role="alert">{{ yAxisError }}</div>
+          </v-col>
+        </v-row>
         <v-text-field
           v-model.number="historyDurationSeconds"
           label="图表历史保留时长"

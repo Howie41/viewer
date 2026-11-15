@@ -1,19 +1,39 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import PidChannelActions from '@/components/pid/PidChannelActions.vue'
 import PidChannelChart from '@/components/pid/PidChannelChart.vue'
 import PidHistoryDialog from '@/components/pid/PidHistoryDialog.vue'
 import PidInstanceDialog from '@/components/pid/PidInstanceDialog.vue'
 import PidParametersDialog from '@/components/pid/PidParametersDialog.vue'
+import { usePidMonitorPlayback } from '@/composables/usePidMonitorPlayback'
+import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
 import { usePidStore } from '@/stores/pid'
+import { usePidMonitorPreferencesStore } from '@/stores/pidMonitorPreferences'
 
 const pidStore = usePidStore()
+const preferences = usePidMonitorPreferencesStore()
+const { channels, hasActiveChannels, followRequest, setPaused, pauseAll, startAll } =
+  usePidMonitorPlayback(() => pidStore.channels)
+const combinedChannels = computed(() => channels.value.map(({ displayChannel }) => displayChannel))
+const allPaused = computed(
+  () =>
+    hasActiveChannels.value &&
+    channels.value.every(({ channel, paused }) => channel.pidId === UNUSED_PID_ID || paused),
+)
+const canConfigurePid = computed(() => pidStore.connected && !pidStore.requestPending)
+const timeWindowMs = computed(() => Math.min(30_000, pidStore.historyDurationMs))
+const fixedYAxisRange = computed(() =>
+  preferences.yAxis.mode === 'fixed' ? preferences.yAxis : undefined,
+)
 const pidDialogOpen = ref(false)
 const selectedChannelId = ref<number>()
 const parametersDialogOpen = ref(false)
 const selectedPidId = ref<number>()
 
-function getPidName(pidId: number) {
-  return pidStore.getInstance(pidId)?.name
+function getPidLabel(pidId: number) {
+  if (pidId === UNUSED_PID_ID) return '未使用（PID ID：0xFF）'
+  const name = pidStore.getInstance(pidId)?.name
+  return `PID ID：${pidId}${name ? ` · ${name}` : ''}`
 }
 
 function openPidSelector(channelId: number) {
@@ -29,24 +49,89 @@ function openPidParameters(pidId: number) {
 
 <template>
   <v-container fluid class="pa-3">
-    <div class="d-flex align-center ga-3 py-2 mb-2">
+    <div class="d-flex flex-wrap align-center ga-3 py-2 mb-2">
+      <v-btn
+        prepend-icon="mdi-play"
+        variant="tonal"
+        color="primary"
+        :disabled="!hasActiveChannels"
+        @click="startAll"
+      >
+        全部开始
+      </v-btn>
+      <v-btn
+        prepend-icon="mdi-pause"
+        variant="tonal"
+        :disabled="!hasActiveChannels"
+        @click="pauseAll"
+      >
+        全部暂停
+      </v-btn>
       <PidHistoryDialog />
     </div>
-    <v-row dense>
-      <v-col v-for="channel in pidStore.channels" :key="channel.id" cols="12" md="6">
+
+    <template v-if="preferences.layout === 'combined'">
+      <PidChannelChart
+        combined
+        title="混合视图"
+        subtitle="通道按颜色区分 · ref 虚线 · measure 实线"
+        :channels="combinedChannels"
+        :paused="allPaused"
+        :follow-request="followRequest"
+        :history-duration-ms="pidStore.historyDurationMs"
+        :time-window-ms="timeWindowMs"
+        :y-axis-range="fixedYAxisRange"
+      />
+      <v-row dense class="mt-2">
+        <v-col v-for="{ channel, paused } in channels" :key="channel.id" cols="12" sm="6" lg="3">
+          <v-card variant="tonal">
+            <v-card-title class="d-flex align-center text-subtitle-1">
+              通道 {{ channel.id }}
+              <v-spacer />
+              <PidChannelActions
+                :channel-id="channel.id"
+                :pid-id="channel.pidId"
+                :enabled="canConfigurePid"
+                @select-pid="openPidSelector"
+                @tune-pid="openPidParameters"
+              />
+            </v-card-title>
+            <v-card-subtitle class="pb-3">
+              {{ getPidLabel(channel.pidId) }}{{ paused ? ' · 已暂停' : '' }}
+            </v-card-subtitle>
+          </v-card>
+        </v-col>
+      </v-row>
+    </template>
+
+    <v-row v-else dense>
+      <v-col
+        v-for="{ channel, displayChannel, paused } in channels"
+        :key="channel.id"
+        cols="12"
+        md="6"
+      >
         <PidChannelChart
-          :channel-id="channel.id"
-          :can-select-pid="pidStore.connected && !pidStore.requestPending"
-          :can-tune-pid="pidStore.connected && !pidStore.requestPending"
-          :pid-id="channel.pidId"
-          :pid-name="getPidName(channel.pidId)"
-          :revision="channel.revision"
-          :samples="channel.samples"
+          :title="`通道 ${channel.id}`"
+          :subtitle="getPidLabel(channel.pidId)"
+          :channels="[displayChannel]"
+          :paused="paused"
+          :follow-request="followRequest"
           :history-duration-ms="pidStore.historyDurationMs"
-          :time-window-ms="Math.min(30_000, pidStore.historyDurationMs)"
-          @select-pid="openPidSelector"
-          @tune-pid="openPidParameters"
-        />
+          :time-window-ms="timeWindowMs"
+          :y-axis-range="fixedYAxisRange"
+          @update:paused="setPaused(channel, $event)"
+        >
+          <template #actions>
+            <PidChannelActions
+              :channel-id="channel.id"
+              :pid-id="channel.pidId"
+              :enabled="canConfigurePid"
+              @select-pid="openPidSelector"
+              @tune-pid="openPidParameters"
+            />
+          </template>
+        </PidChannelChart>
       </v-col>
     </v-row>
   </v-container>
