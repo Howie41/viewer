@@ -51,12 +51,7 @@ onBeforeUnmount(() => {
 
 <template>
   <v-app-bar color="primary">
-    <v-tabs v-model="activeTab" aria-label="工作台页面" density="compact">
-      <v-tab value="monitor" aria-controls="pid-monitor-panel">PID 监视</v-tab>
-      <v-tab value="logs" aria-controls="debug-log-panel">调试日志</v-tab>
-    </v-tabs>
-    <v-spacer />
-    <v-chip class="mr-2 d-none d-sm-inline-flex" size="small" variant="outlined">
+    <v-chip class="mx-2 d-none d-sm-inline-flex" size="small" variant="outlined">
       {{ pidStore.testMode ? '测试模式' : statusLabels[pidStore.connectionStatus] }}
     </v-chip>
     <v-btn
@@ -77,6 +72,11 @@ onBeforeUnmount(() => {
       variant="text"
       @click="settingsDialogOpen = true"
     />
+    <v-spacer />
+    <v-tabs v-model="activeTab" aria-label="工作台页面" density="compact">
+      <v-tab value="monitor" aria-controls="pid-monitor-panel">PID 监视</v-tab>
+      <v-tab value="logs" aria-controls="debug-log-panel">调试日志</v-tab>
+    </v-tabs>
   </v-app-bar>
 
   <v-main>
