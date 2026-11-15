@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import LogColumnResizeHandle from '@/components/debug-log/LogColumnResizeHandle.vue'
 import LogExportDialog from '@/components/debug-log/LogExportDialog.vue'
 import LogSearchDialog from '@/components/debug-log/LogSearchDialog.vue'
@@ -10,17 +10,17 @@ import { useToastStore } from '@/stores/toast'
 const log = useDebugLogStore()
 const toast = useToastStore()
 
+watch(
+  () => log.persistenceWarning,
+  (warning) => {
+    if (warning) toast.show(warning, 'warning')
+  },
+  { immediate: true },
+)
+
 const props = defineProps<{
   active: boolean
 }>()
-
-function makeExampleRow(index: number) {
-  const message = index === 0 ? 'initialization complete' : `sample message ${index + 1}`
-  return {
-    receivedAt: Date.now(),
-    text: `#${index + 1}\t${1000 + index * 100}\tuart\t${message}`,
-  }
-}
 
 const timeFormatter = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
@@ -39,17 +39,6 @@ const rows = computed(() =>
     return formatted
   }),
 )
-
-let exampleTimer: number | undefined
-let exampleIndex = 0
-onMounted(() => {
-  if (!log.rows.length)
-    log.append(Array.from({ length: 100 }, () => makeExampleRow(exampleIndex++)))
-  exampleTimer = window.setInterval(() => {
-    log.append([makeExampleRow(exampleIndex++)])
-  }, 100)
-})
-onBeforeUnmount(() => window.clearInterval(exampleTimer))
 
 function clearLogs() {
   const count = log.rows.length
