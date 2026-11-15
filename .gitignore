@@ -32,6 +32,7 @@ Thumbs.db
 
 # 本地测试与部署凭据
 /tests/
+/.netlify/
 .env
 .env.*
 !.env.example
