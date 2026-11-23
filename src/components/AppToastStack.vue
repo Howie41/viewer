@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch, watchEffect } from 'vue'
+import { onBeforeUnmount, onMounted, useTemplateRef, watch, watchEffect } from 'vue'
 import { useDisplay, useLayout } from 'vuetify'
 import { useToastStore } from '@/stores/toast'
 
@@ -11,6 +11,49 @@ const toastHeight = 72
 const toastGap = 8
 const edgeInset = 12
 const timers = new Map<number, number>()
+const stack = useTemplateRef('stack')
+let pointer: { x: number; y: number } | undefined
+let pointerFrame: number | undefined
+
+function updatePointerOverlap() {
+  pointerFrame = undefined
+  const root = stack.value?.$el as HTMLElement | undefined
+  root?.querySelectorAll<HTMLElement>('.v-snackbar__wrapper').forEach((element) => {
+    const rect = element.getBoundingClientRect()
+    const overlaps = Boolean(
+      pointer &&
+      pointer.x >= rect.left &&
+      pointer.x <= rect.right &&
+      pointer.y >= rect.top &&
+      pointer.y <= rect.bottom,
+    )
+    element.classList.toggle('toast-pointer-over', overlaps)
+  })
+}
+
+function schedulePointerOverlap() {
+  if (pointerFrame === undefined) pointerFrame = requestAnimationFrame(updatePointerOverlap)
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  pointer = { x: event.clientX, y: event.clientY }
+  schedulePointerOverlap()
+}
+
+function clearPointer() {
+  pointer = undefined
+  schedulePointerOverlap()
+}
+
+onMounted(() => {
+  window.addEventListener('pointermove', onPointerMove, { passive: true })
+  document.documentElement.addEventListener('pointerleave', clearPointer)
+  window.addEventListener('blur', clearPointer)
+  window.addEventListener('resize', schedulePointerOverlap)
+})
+
+watch(() => toasts.visible, schedulePointerOverlap, { flush: 'post' })
 const icons = {
   info: 'mdi-information-outline',
   success: 'mdi-check-circle-outline',
@@ -50,6 +93,11 @@ watch(
 
 onBeforeUnmount(() => {
   for (const timer of timers.values()) window.clearTimeout(timer)
+  window.removeEventListener('pointermove', onPointerMove)
+  document.documentElement.removeEventListener('pointerleave', clearPointer)
+  window.removeEventListener('blur', clearPointer)
+  window.removeEventListener('resize', schedulePointerOverlap)
+  if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame)
 })
 
 function pinLeavingToast(element: Element) {
@@ -59,6 +107,7 @@ function pinLeavingToast(element: Element) {
 
 <template>
   <TransitionGroup
+    ref="stack"
     tag="div"
     name="toast"
     class="toast-stack position-fixed pointer-events-none d-flex flex-column"
@@ -72,6 +121,8 @@ function pinLeavingToast(element: Element) {
       },
     ]"
     @before-leave="pinLeavingToast"
+    @after-enter="schedulePointerOverlap"
+    @after-leave="schedulePointerOverlap"
   >
     <div v-for="toast in toasts.visible" :key="toast.id">
       <v-snackbar
@@ -121,6 +172,19 @@ function pinLeavingToast(element: Element) {
 
 .toast-stack :deep(.v-snackbar__content) {
   min-width: 0;
+}
+
+.toast-stack :deep(.v-snackbar__wrapper),
+.toast-stack :deep(.v-snackbar__wrapper *) {
+  pointer-events: none !important;
+}
+
+.toast-stack :deep(.v-snackbar__wrapper) {
+  transition: opacity 120ms ease;
+}
+
+.toast-stack :deep(.toast-pointer-over) {
+  opacity: 0.35;
 }
 
 .toast-message {

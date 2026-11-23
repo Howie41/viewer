@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import LogColumnResizeHandle from '@/components/debug-log/LogColumnResizeHandle.vue'
 import LogExportDialog from '@/components/debug-log/LogExportDialog.vue'
 import LogSearchDialog from '@/components/debug-log/LogSearchDialog.vue'
@@ -43,7 +43,6 @@ const rows = computed(() =>
 function clearLogs() {
   const count = log.rows.length
   if (!count) return
-  latestScrollTop = 0
   log.clear()
   toast.show(`已清除 ${count} 条调试日志`)
 }
@@ -78,24 +77,45 @@ const rowHeight = 36
 const following = ref(true)
 const followLabel = computed(() => (following.value ? '解锁日志滚动' : '锁定到最新日志'))
 const scroller = useTemplateRef('scroller')
-let latestScrollTop = 0
+let followFrame: number | undefined
 
 function scrollToLatest() {
   const element = scroller.value?.$el as HTMLElement | undefined
   if (!element || !props.active || !following.value) return
   element.scrollTop = element.scrollHeight
-  latestScrollTop = element.scrollTop
 }
 
-function onScroll(event: Event) {
-  const element = event.currentTarget as HTMLElement
-  if (Math.abs(element.scrollTop - latestScrollTop) > 1) following.value = false
+function scheduleFollow() {
+  if (followFrame !== undefined || !props.active || !following.value) return
+  followFrame = requestAnimationFrame(() => {
+    followFrame = undefined
+    scrollToLatest()
+  })
+}
+
+function onWheel(event: WheelEvent) {
+  if (event.deltaY !== 0) following.value = false
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+    following.value = false
+  }
+}
+
+function onPointerdown(event: PointerEvent) {
+  if (event.target === event.currentTarget) following.value = false
 }
 
 function toggleFollowing() {
   following.value = !following.value
-  if (following.value) scrollToLatest()
+  if (following.value) scheduleFollow()
 }
+
+watch([visibleRows, () => props.active, following], scheduleFollow, { flush: 'post' })
+onScopeDispose(() => {
+  if (followFrame !== undefined) cancelAnimationFrame(followFrame)
+})
 
 watch(
   scroller,
@@ -107,7 +127,7 @@ watch(
     // Follow once the virtual list's spacers reflect the new content height.
     const observer = new ResizeObserver(() => {
       scrollbarWidth.value = viewport.offsetWidth - viewport.clientWidth
-      scrollToLatest()
+      scheduleFollow()
     })
     observer.observe(viewport)
     observer.observe(content)
@@ -176,7 +196,11 @@ watch(
         class="log-scroll flex-grow-1"
         role="rowgroup"
         tabindex="0"
-        @scroll.passive="onScroll"
+        @scroll.passive="scheduleFollow"
+        @wheel.passive="onWheel"
+        @keydown="onKeydown"
+        @pointerdown="onPointerdown"
+        @touchmove.passive="following = false"
       >
         <template #default="{ item, index }">
           <div class="log-row log-entry" role="row" :aria-rowindex="index + 2">

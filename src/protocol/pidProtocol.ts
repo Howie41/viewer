@@ -2,6 +2,11 @@ export const FRAME_SOF = 0xa5
 export const FRAME_TYPE_MASK = 0x5a
 export const UNUSED_PID_ID = 0xff
 
+const logStart = 0x23
+const carriageReturn = 0x0d
+const lineFeed = 0x0a
+const maxLogFrameLength = 128
+
 export enum FrameType {
   ReadPid = 0x01,
   SelectChannels = 0x02,
@@ -201,40 +206,63 @@ export function decodeFrame(frame: Uint8Array): ReceivedFrame {
 export class PidFrameParser {
   private buffer = new Uint8Array()
 
-  push(chunk: Uint8Array) {
+  private readonly textDecoder = new TextDecoder()
+
+  push(chunk: Uint8Array, onLog?: (text: string) => void) {
     const combined = new Uint8Array(this.buffer.length + chunk.length)
     combined.set(this.buffer)
     combined.set(chunk, this.buffer.length)
-    this.buffer = combined
 
     const frames: ReceivedFrame[] = []
 
-    while (this.buffer.length >= 2) {
-      const sofIndex = this.buffer.indexOf(FRAME_SOF)
-      if (sofIndex === -1) {
-        this.buffer = new Uint8Array()
-        break
-      }
-      if (sofIndex > 0) this.buffer = this.buffer.slice(sofIndex)
-      if (this.buffer.length < 2) break
+    let offset = 0
+    while (offset < combined.length) {
+      const start = combined[offset]
+      if (start === logStart) {
+        let end = offset + 1
+        while (end + 1 < combined.length && end - offset < maxLogFrameLength - 1) {
+          if (combined[end] === carriageReturn && combined[end + 1] === lineFeed) break
+          end += 1
+        }
 
-      const type = (this.buffer[1] ^ FRAME_TYPE_MASK) as FrameType
-      const frameLength = frameLengths.get(type)
-      if (!frameLength) {
-        this.buffer = this.buffer.slice(1)
+        if (
+          end - offset < maxLogFrameLength - 1 &&
+          end + 1 < combined.length &&
+          combined[end] === carriageReturn &&
+          combined[end + 1] === lineFeed
+        ) {
+          onLog?.(this.textDecoder.decode(combined.subarray(offset, end)))
+          offset = end + 2
+          continue
+        }
+        if (combined.length - offset < maxLogFrameLength) break
+        offset += 1
         continue
       }
-      if (this.buffer.length < frameLength) break
+      if (start !== FRAME_SOF) {
+        offset += 1
+        continue
+      }
+      if (combined.length - offset < 2) break
 
-      const candidate = this.buffer.slice(0, frameLength)
+      const type = (combined[offset + 1] ^ FRAME_TYPE_MASK) as FrameType
+      const frameLength = frameLengths.get(type)
+      if (!frameLength) {
+        offset += 1
+        continue
+      }
+      if (combined.length - offset < frameLength) break
+
+      const candidate = combined.subarray(offset, offset + frameLength)
       try {
         frames.push(decodeFrame(candidate))
-        this.buffer = this.buffer.slice(frameLength)
+        offset += frameLength
       } catch {
-        this.buffer = this.buffer.slice(1)
+        offset += 1
       }
     }
 
+    this.buffer = combined.slice(offset)
     return frames
   }
 

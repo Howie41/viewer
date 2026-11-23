@@ -26,6 +26,7 @@ type SerialNavigator = Navigator & {
 
 export type PidSerialTransportOptions = {
   onFrame: (frame: ReceivedFrame) => void
+  onLogs: (lines: readonly string[]) => void
   onError: (error: Error) => void
   onDisconnect: () => void
 }
@@ -114,7 +115,10 @@ export class PidSerialTransport {
             const { value, done } = await reader.read()
             if (done) break
             if (!value) continue
-            for (const frame of this.parser.push(value)) this.options.onFrame(frame)
+            const lines: string[] = []
+            const frames = this.parser.push(value, (line) => lines.push(line))
+            for (const frame of frames) this.options.onFrame(frame)
+            if (lines.length > 0) this.options.onLogs(lines)
           }
         } finally {
           reader.releaseLock()

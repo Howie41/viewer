@@ -13,6 +13,7 @@ import type { AckFrame, MonitorFrame, PidInfoFrame, ReceivedFrame } from '@/prot
 import { PidSerialTransport } from '@/services/pidSerialTransport'
 import { PidTestDataSource } from '@/services/pidTestDataSource'
 import type { PidTestSample } from '@/services/pidTestDataSource'
+import { useDebugLogStore } from '@/stores/debugLog'
 
 export type ConnectionStatus =
   'unsupported' | 'disconnected' | 'connecting' | 'discovering' | 'connected' | 'error'
@@ -425,11 +426,11 @@ export const usePidStore = defineStore('pid', () => {
     )
     if (response.status !== AckStatus.Ok) throw ackError(response.status)
 
+    clearPendingMonitorFrames()
+    lastTimestamp.value = 0
     channels.value = channels.value.map((channel, index) => {
       const pidId = pidIds[index] ?? UNUSED_PID_ID
-      return channel.pidId === pidId
-        ? channel
-        : { ...channel, pidId, samples: [], revision: channel.revision + 1 }
+      return { ...channel, pidId, samples: [], revision: channel.revision + 1 }
     })
   }
 
@@ -448,6 +449,7 @@ export const usePidStore = defineStore('pid', () => {
 
   async function connect() {
     if (!supported || busy.value || connected.value) return
+    const debugLog = useDebugLogStore()
 
     setTestMode(false)
 
@@ -466,6 +468,10 @@ export const usePidStore = defineStore('pid', () => {
     transport = markRaw(
       new PidSerialTransport({
         onFrame: handleFrame,
+        onLogs: (lines) => {
+          const receivedAt = Date.now()
+          debugLog.append(lines.map((text) => ({ receivedAt, text })))
+        },
         onError: (error) => {
           errorMessage.value = error.message
           connectionStatus.value = 'error'

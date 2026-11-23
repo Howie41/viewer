@@ -9,9 +9,12 @@ import { usePidMonitorPlayback } from '@/composables/usePidMonitorPlayback'
 import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
 import { usePidStore } from '@/stores/pid'
 import { usePidMonitorPreferencesStore } from '@/stores/pidMonitorPreferences'
+import { useToastStore } from '@/stores/toast'
 
 const pidStore = usePidStore()
 const preferences = usePidMonitorPreferencesStore()
+const toast = useToastStore()
+const refreshing = ref(false)
 const { channels, hasActiveChannels, followRequest, setPaused, pauseAll, startAll } =
   usePidMonitorPlayback(() => pidStore.channels)
 const combinedChannels = computed(() => channels.value.map(({ displayChannel }) => displayChannel))
@@ -45,6 +48,19 @@ function openPidParameters(pidId: number) {
   selectedPidId.value = pidId
   parametersDialogOpen.value = true
 }
+
+async function refreshChannels() {
+  if (!canConfigurePid.value || refreshing.value) return
+  refreshing.value = true
+  try {
+    await pidStore.selectChannels(pidStore.channels.map((channel) => channel.pidId))
+    toast.show('已重新设置监视通道', 'success')
+  } catch (error) {
+    toast.show(error instanceof Error ? error.message : '刷新监视通道失败', 'error')
+  } finally {
+    refreshing.value = false
+  }
+}
 </script>
 
 <template>
@@ -68,6 +84,16 @@ function openPidParameters(pidId: number) {
         全部暂停
       </v-btn>
       <PidHistoryDialog />
+      <v-spacer />
+      <v-btn
+        icon="mdi-refresh"
+        aria-label="刷新监视通道"
+        title="刷新监视通道"
+        variant="text"
+        :disabled="!canConfigurePid"
+        :loading="refreshing"
+        @click="refreshChannels"
+      />
     </div>
 
     <template v-if="preferences.layout === 'combined'">
