@@ -158,7 +158,7 @@ watch([yAxisMode, yAxisMin, yAxisMax], () => {
         />
 
         <v-divider class="my-4" />
-        <h2 class="text-subtitle-1 font-weight-medium mb-2">PID 监视</h2>
+        <h2 class="text-subtitle-1 font-weight-medium mb-2">Viewer 监视</h2>
         <v-select
           v-model="monitorLayout"
           :items="monitorLayoutOptions"

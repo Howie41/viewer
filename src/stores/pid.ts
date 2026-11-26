@@ -3,13 +3,23 @@ import { defineStore } from 'pinia'
 import {
   AckStatus,
   FrameType,
-  PidInfoStatus,
-  UNUSED_PID_ID,
-  encodeReadPid,
+  ViewerInfoStatus,
+  UNUSED_VIEWER_ID,
+  encodeReadViewer,
+  encodeReadMetadata,
+  encodeResetViewer,
   encodeSelectChannels,
-  encodeSetPid,
+  encodeSetViewer,
 } from '@/protocol/pidProtocol'
-import type { AckFrame, MonitorFrame, PidInfoFrame, ReceivedFrame } from '@/protocol/pidProtocol'
+import type {
+  AckFrame,
+  MonitorFrame,
+  ViewerInfoFrame,
+  ViewerMetadataFrame,
+  ReceivedFrame,
+  ViewerParameters,
+  ViewerParameterNames,
+} from '@/protocol/pidProtocol'
 import { PidSerialTransport } from '@/services/pidSerialTransport'
 import { PidTestDataSource } from '@/services/pidTestDataSource'
 import type { PidTestSample } from '@/services/pidTestDataSource'
@@ -18,12 +28,12 @@ import { useDebugLogStore } from '@/stores/debugLog'
 export type ConnectionStatus =
   'unsupported' | 'disconnected' | 'connecting' | 'discovering' | 'connected' | 'error'
 
-export type PidInstance = {
+export type ViewerInstance = {
   id: number
   name: string
-  kp: number
-  ki: number
-  kd: number
+  parameterNames: ViewerParameterNames
+  parameters: ViewerParameters
+  resetState: 'idle' | 'pending' | 'confirmed' | 'unknown'
   ref: number
   measure: number
 }
@@ -36,7 +46,7 @@ export type MonitorSample = {
 
 export type MonitorChannel = {
   id: number
-  pidId: number
+  viewerId: number
   samples: MonitorSample[]
   revision: number
 }
@@ -57,10 +67,17 @@ const monitorFlushIntervalMs = 50
 const responseTimeoutMs = 800
 const maxReadRetries = 3
 
+class ResponseTimeoutError extends Error {
+  constructor() {
+    super('等待下位机响应超时')
+    this.name = 'ResponseTimeoutError'
+  }
+}
+
 function createEmptyChannels(): MonitorChannel[] {
   return Array.from({ length: 4 }, (_, id) => ({
     id,
-    pidId: UNUSED_PID_ID,
+    viewerId: UNUSED_VIEWER_ID,
     samples: [],
     revision: 0,
   }))
@@ -81,11 +98,9 @@ function loadHistoryDuration() {
 function ackError(status: AckStatus) {
   const messages: Record<AckStatus, string> = {
     [AckStatus.Ok]: '操作成功',
-    [AckStatus.PidNotFound]: 'PID 实例不存在',
-    [AckStatus.InvalidParameter]: 'PID 参数非法',
+    [AckStatus.ViewerNotFound]: 'Viewer 实例不存在',
+    [AckStatus.InvalidParameter]: '参数非法',
     [AckStatus.InvalidChannel]: '通道配置非法',
-    [AckStatus.CrcError]: '下位机报告 CRC 错误',
-    [AckStatus.UnsupportedCommand]: '下位机不支持该命令',
   }
   return new Error(messages[status] ?? `未知 ACK 状态：${status}`)
 }
@@ -94,7 +109,7 @@ export const usePidStore = defineStore('pid', () => {
   const supported = typeof navigator !== 'undefined' && PidSerialTransport.isSupported()
   const connectionStatus = ref<ConnectionStatus>(supported ? 'disconnected' : 'unsupported')
   const errorMessage = ref('')
-  const instances = ref<PidInstance[]>([])
+  const instances = ref<ViewerInstance[]>([])
   const channels = shallowRef<MonitorChannel[]>(createEmptyChannels())
   const lastTimestamp = ref(0)
   const historyDurationMs = ref(loadHistoryDuration())
@@ -107,21 +122,23 @@ export const usePidStore = defineStore('pid', () => {
   let testDataSource: PidTestDataSource | undefined
   let monitorFlushTimer: number | undefined
   let testFlushTimer: number | undefined
+  let pendingChannels: readonly number[] | undefined
+  let connectionGeneration = 0
 
   const connected = computed(() => connectionStatus.value === 'connected')
   const busy = computed(
     () => connectionStatus.value === 'connecting' || connectionStatus.value === 'discovering',
   )
 
-  function upsertInstance(pid: PidInstance) {
+  function upsertInstance(pid: ViewerInstance) {
     const index = instances.value.findIndex((item) => item.id === pid.id)
     if (index === -1) instances.value.push(pid)
     else instances.value[index] = pid
     instances.value.sort((left, right) => left.id - right.id)
   }
 
-  function updateInstanceValues(pidId: number, refValue: number, measure: number) {
-    const index = instances.value.findIndex((item) => item.id === pidId)
+  function updateInstanceValues(viewerId: number, refValue: number, measure: number) {
+    const index = instances.value.findIndex((item) => item.id === viewerId)
     if (index === -1) return
     instances.value[index] = { ...instances.value[index], ref: refValue, measure }
   }
@@ -161,7 +178,7 @@ export const usePidStore = defineStore('pid', () => {
       const previous = nextChannels[index]
       if (!previous) continue
 
-      let pidId = previous.pidId
+      let viewerId = previous.viewerId
       let samples = previous.samples
       let changed = false
 
@@ -169,17 +186,17 @@ export const usePidStore = defineStore('pid', () => {
         const incoming = frame.channels[index]
         if (!incoming) continue
 
-        if (incoming.pidId === UNUSED_PID_ID) {
-          if (pidId !== UNUSED_PID_ID || samples.length > 0) {
-            pidId = UNUSED_PID_ID
+        if (incoming.viewerId === UNUSED_VIEWER_ID) {
+          if (viewerId !== UNUSED_VIEWER_ID || samples.length > 0) {
+            viewerId = UNUSED_VIEWER_ID
             samples = []
             changed = true
           }
           continue
         }
 
-        if (pidId !== incoming.pidId) {
-          pidId = incoming.pidId
+        if (viewerId !== incoming.viewerId) {
+          viewerId = incoming.viewerId
           samples = []
         }
 
@@ -188,7 +205,7 @@ export const usePidStore = defineStore('pid', () => {
           ref: incoming.ref,
           measure: incoming.measure,
         })
-        latestValues.set(incoming.pidId, { ref: incoming.ref, measure: incoming.measure })
+        latestValues.set(incoming.viewerId, { ref: incoming.ref, measure: incoming.measure })
         changed = true
       }
 
@@ -196,7 +213,7 @@ export const usePidStore = defineStore('pid', () => {
       trimSamples(samples, frames.at(-1)?.timestamp ?? lastTimestamp.value)
       nextChannels[index] = {
         id: previous.id,
-        pidId,
+        viewerId,
         samples,
         revision: previous.revision + 1,
       }
@@ -204,8 +221,8 @@ export const usePidStore = defineStore('pid', () => {
 
     channels.value = nextChannels
     lastTimestamp.value = frames.at(-1)?.timestamp ?? lastTimestamp.value
-    for (const [pidId, values] of latestValues) {
-      updateInstanceValues(pidId, values.ref, values.measure)
+    for (const [viewerId, values] of latestValues) {
+      updateInstanceValues(viewerId, values.ref, values.measure)
     }
   }
 
@@ -284,9 +301,19 @@ export const usePidStore = defineStore('pid', () => {
       return true
     }
 
-    instances.value = [{ id: 0, name: '测试信号', kp: 0, ki: 0, kd: 0, ref: 0, measure: 0 }]
+    instances.value = [
+      {
+        id: 0,
+        name: '测试信号',
+        parameterNames: ['', '', '', '', ''],
+        parameters: [0, 0, 0, 0, 0],
+        resetState: 'idle',
+        ref: 0,
+        measure: 0,
+      },
+    ]
     channels.value = createEmptyChannels()
-    channels.value[0] = { id: 0, pidId: 0, samples: [], revision: 1 }
+    channels.value[0] = { id: 0, viewerId: 0, samples: [], revision: 1 }
     lastTimestamp.value = 0
     testDataSource = markRaw(new PidTestDataSource({ onSample: handleTestSample }))
     testDataSource.start()
@@ -294,31 +321,42 @@ export const usePidStore = defineStore('pid', () => {
   }
 
   function handleFrame(frame: ReceivedFrame) {
-    if (frame.type === FrameType.PidInfo && frame.status === PidInfoStatus.Ok) {
-      const current = instances.value.find((item) => item.id === frame.pidId)
-      upsertInstance({
-        id: frame.pidId,
-        name: frame.name,
-        kp: frame.kp,
-        ki: frame.ki,
-        kd: frame.kd,
-        ref: current?.ref ?? 0,
-        measure: current?.measure ?? 0,
-      })
-    }
-
     if (frame.type === FrameType.Monitor) {
       pendingMonitorFrames.push(frame)
       scheduleMonitorFlush()
     }
 
-    if (
-      frame.type === FrameType.Ack &&
-      frame.commandType === FrameType.SetPid &&
-      (frame.status === AckStatus.Ok || frame.status === AckStatus.InvalidParameter)
-    ) {
-      const current = instances.value.find((item) => item.id === frame.pidId)
-      if (current) upsertInstance({ ...current, kp: frame.kp, ki: frame.ki, kd: frame.kd })
+    const matchesRequest = waiters.some((waiter) => waiter.predicate(frame))
+    if (matchesRequest && frame.type === FrameType.Ack) {
+      if (
+        frame.commandType === FrameType.SelectChannels &&
+        frame.status === AckStatus.Ok &&
+        pendingChannels
+      ) {
+        clearPendingMonitorFrames()
+        lastTimestamp.value = 0
+        channels.value = channels.value.map((channel, index) => ({
+          ...channel,
+          viewerId: pendingChannels?.[index] ?? UNUSED_VIEWER_ID,
+          samples: [],
+          revision: channel.revision + 1,
+        }))
+      }
+      if (
+        (frame.commandType === FrameType.SetViewer ||
+          frame.commandType === FrameType.ResetViewer) &&
+        (frame.status === AckStatus.Ok || frame.status === AckStatus.InvalidParameter)
+      ) {
+        const current = getInstance(frame.viewerId)
+        if (current) {
+          upsertInstance({
+            ...current,
+            parameters: frame.parameters,
+            resetState:
+              frame.commandType === FrameType.ResetViewer ? 'confirmed' : current.resetState,
+          })
+        }
+      }
     }
 
     for (const waiter of [...waiters]) {
@@ -345,7 +383,7 @@ export const usePidStore = defineStore('pid', () => {
         timer: window.setTimeout(() => {
           const index = waiters.indexOf(waiter)
           if (index !== -1) waiters.splice(index, 1)
-          reject(new Error('等待下位机响应超时'))
+          reject(new ResponseTimeoutError())
         }, responseTimeoutMs),
       }
       waiters.push(waiter)
@@ -356,167 +394,241 @@ export const usePidStore = defineStore('pid', () => {
     bytes: Uint8Array,
     predicate: (frame: ReceivedFrame) => frame is T,
   ) {
-    if (!transport) throw new Error('串口尚未连接')
+    const peer = transport
+    if (!peer) throw new Error('串口尚未连接')
     if (requestPending.value) throw new Error('正在等待下位机响应，请稍后重试')
     requestPending.value = true
     const response = waitForFrame(predicate)
-    // A write failure can reject the waiter before it is awaited.
-    void response.catch(() => undefined)
     try {
-      await transport.send(bytes)
-      return await response
+      const [, frame] = await Promise.all([peer.send(bytes), response])
+      return frame
     } catch (error) {
       const normalized = asError(error)
-      rejectWaiters(normalized)
+      if (transport === peer) rejectWaiters(normalized)
       throw normalized
     } finally {
-      requestPending.value = false
+      if (transport === peer) requestPending.value = false
     }
   }
 
-  async function readPid(pidId: number) {
+  async function readFrame<T extends ReceivedFrame>(
+    bytes: Uint8Array,
+    predicate: (frame: ReceivedFrame) => frame is T,
+  ) {
+    const peer = transport
     let lastError: Error | undefined
-
     for (let attempt = 0; attempt < maxReadRetries; attempt += 1) {
       try {
-        return await sendAndWait(
-          encodeReadPid(pidId),
-          (frame): frame is PidInfoFrame =>
-            frame.type === FrameType.PidInfo && frame.pidId === pidId,
-        )
+        return await sendAndWait(bytes, predicate)
       } catch (error) {
         lastError = asError(error)
+        if (!peer || peer !== transport || connectionStatus.value === 'error') throw lastError
       }
     }
-
-    throw lastError ?? new Error(`读取 PID ${pidId} 失败`)
+    throw lastError ?? new Error('读取 Viewer 失败')
   }
 
-  async function discoverPidInstances() {
-    instances.value = []
-
-    for (let pidId = 0; pidId < UNUSED_PID_ID; pidId += 1) {
-      const response = await readPid(pidId)
-      if (response.status === PidInfoStatus.NotFound) break
-      if (response.status !== PidInfoStatus.Ok) {
-        throw new Error(`未知 PID_INFO 状态：${response.status}`)
-      }
-    }
-  }
-
-  async function refreshPidParameters(pidId: number) {
-    if (!connected.value) throw new Error('串口尚未连接')
-    if (requestPending.value) throw new Error('正在等待下位机响应，请稍后重试')
-    if (!Number.isInteger(pidId) || pidId < 0 || pidId >= UNUSED_PID_ID) {
-      throw new Error('无效 PID 编号')
-    }
-    const response = await readPid(pidId)
-    if (response.status === PidInfoStatus.NotFound) throw new Error('PID 实例不存在')
-    if (response.status !== PidInfoStatus.Ok) {
-      throw new Error(`未知 PID_INFO 状态：${response.status}`)
-    }
+  async function readViewer(viewerId: number) {
+    const generation = connectionGeneration
+    const response = await readFrame(
+      encodeReadViewer(viewerId),
+      (frame): frame is ViewerInfoFrame =>
+        frame.type === FrameType.ViewerInfo && frame.viewerId === viewerId,
+    )
+    if (generation !== connectionGeneration) throw new Error('串口连接已变更')
+    if (response.status === ViewerInfoStatus.NotFound) throw new Error('Viewer 实例不存在')
+    if (response.status !== ViewerInfoStatus.Ok)
+      throw new Error(`未知 VIEWER_INFO 状态：${response.status}`)
+    const current = getInstance(viewerId)
+    if (current) upsertInstance({ ...current, parameters: response.parameters })
     return response
   }
 
-  async function selectChannels(pidIds: readonly number[]) {
-    const response = await sendAndWait(
-      encodeSelectChannels(pidIds),
-      (frame): frame is AckFrame =>
-        frame.type === FrameType.Ack && frame.commandType === FrameType.SelectChannels,
-    )
-    if (response.status !== AckStatus.Ok) throw ackError(response.status)
-
-    clearPendingMonitorFrames()
-    lastTimestamp.value = 0
-    channels.value = channels.value.map((channel, index) => {
-      const pidId = pidIds[index] ?? UNUSED_PID_ID
-      return { ...channel, pidId, samples: [], revision: channel.revision + 1 }
-    })
+  async function discoverViewerInstances() {
+    const generation = connectionGeneration
+    const discovered: ViewerInstance[] = []
+    for (let viewerId = 0; viewerId < UNUSED_VIEWER_ID; viewerId += 1) {
+      const metadata = await readFrame(
+        encodeReadMetadata(viewerId),
+        (frame): frame is ViewerMetadataFrame =>
+          frame.type === FrameType.ViewerMetadata && frame.viewerId === viewerId,
+      )
+      if (metadata.status === ViewerInfoStatus.NotFound) break
+      if (metadata.status !== ViewerInfoStatus.Ok)
+        throw new Error(`未知 VIEWER_METADATA 状态：${metadata.status}`)
+      const response = await readViewer(viewerId)
+      const current = getInstance(viewerId)
+      discovered.push({
+        id: viewerId,
+        name: metadata.name,
+        parameterNames: metadata.parameterNames,
+        parameters: response.parameters,
+        resetState: current?.resetState ?? 'idle',
+        ref: current?.ref ?? 0,
+        measure: current?.measure ?? 0,
+      })
+    }
+    if (generation !== connectionGeneration) throw new Error('串口连接已变更')
+    instances.value = discovered
   }
 
-  async function setPid(pidId: number, kp: number, ki: number, kd: number) {
+  async function refreshViewerParameters(viewerId: number) {
     if (!connected.value) throw new Error('串口尚未连接')
-    const response = await sendAndWait(
-      encodeSetPid(pidId, kp, ki, kd),
-      (frame): frame is AckFrame =>
-        frame.type === FrameType.Ack &&
-        frame.commandType === FrameType.SetPid &&
-        frame.pidId === pidId,
-    )
-    if (response.status !== AckStatus.Ok) throw ackError(response.status)
+    return readViewer(viewerId)
+  }
+
+  async function selectChannels(viewerIds: readonly number[]) {
+    const bytes = encodeSelectChannels(viewerIds)
+    if (requestPending.value) throw new Error('正在等待下位机响应，请稍后重试')
+    const selection = [...viewerIds]
+    pendingChannels = selection
+    try {
+      const response = await sendAndWait(
+        bytes,
+        (frame): frame is AckFrame =>
+          frame.type === FrameType.Ack &&
+          frame.commandType === FrameType.SelectChannels &&
+          frame.viewerId === UNUSED_VIEWER_ID,
+      )
+      if (response.status !== AckStatus.Ok) throw ackError(response.status)
+    } finally {
+      if (pendingChannels === selection) pendingChannels = undefined
+    }
+  }
+
+  async function setViewer(viewerId: number, parameters: readonly number[]) {
+    if (!connected.value) throw new Error('串口尚未连接')
+    try {
+      const response = await sendAndWait(
+        encodeSetViewer(viewerId, parameters),
+        (frame): frame is AckFrame =>
+          frame.type === FrameType.Ack &&
+          frame.commandType === FrameType.SetViewer &&
+          frame.viewerId === viewerId,
+      )
+      if (response.status !== AckStatus.Ok) throw ackError(response.status)
+      return response
+    } catch (error) {
+      if (error instanceof ResponseTimeoutError && connected.value) {
+        await refreshViewerParameters(viewerId).catch(() => undefined)
+      }
+      throw error
+    }
+  }
+
+  async function resetViewer(viewerId: number) {
+    if (!connected.value) throw new Error('串口尚未连接')
+    if (requestPending.value) throw new Error('正在等待下位机响应，请稍后重试')
+    const current = getInstance(viewerId)
+    if (!current) throw new Error('Viewer 实例不存在')
+    const generation = connectionGeneration
+    upsertInstance({ ...current, resetState: 'pending' })
+    let response: AckFrame
+    try {
+      response = await sendAndWait(
+        encodeResetViewer(viewerId),
+        (frame): frame is AckFrame =>
+          frame.type === FrameType.Ack &&
+          frame.commandType === FrameType.ResetViewer &&
+          frame.viewerId === viewerId,
+      )
+    } catch (error) {
+      const instance = getInstance(viewerId)
+      if (instance && generation === connectionGeneration)
+        upsertInstance({ ...instance, resetState: 'unknown' })
+      throw new Error(`重置执行结果未知：${asError(error).message}`)
+    }
+    if (response.status !== AckStatus.Ok) {
+      const instance = getInstance(viewerId)
+      if (instance && generation === connectionGeneration)
+        upsertInstance({ ...instance, resetState: 'idle' })
+      throw ackError(response.status)
+    }
     return response
   }
 
   async function connect() {
     if (!supported || busy.value || connected.value) return
+    const generation = ++connectionGeneration
     const debugLog = useDebugLogStore()
-
     setTestMode(false)
-
-    if (transport) {
-      await transport.disconnect().catch(() => undefined)
-      transport = undefined
-    }
-
     errorMessage.value = ''
     connectionStatus.value = 'connecting'
+    const previous = transport
+    transport = undefined
+    await previous?.disconnect().catch(() => undefined)
+    if (generation !== connectionGeneration) return
+
     clearPendingMonitorFrames()
     instances.value = []
     channels.value = createEmptyChannels()
     lastTimestamp.value = 0
-
-    transport = markRaw(
+    const peer = markRaw(
       new PidSerialTransport({
-        onFrame: handleFrame,
+        onFrame: (frame) => {
+          if (transport === peer) handleFrame(frame)
+        },
         onLogs: (lines) => {
+          if (transport !== peer) return
           const receivedAt = Date.now()
           debugLog.append(lines.map((text) => ({ receivedAt, text })))
         },
         onError: (error) => {
+          if (transport !== peer) return
           errorMessage.value = error.message
           connectionStatus.value = 'error'
           rejectWaiters(error)
         },
         onDisconnect: () => {
+          if (transport !== peer) return
           if (connectionStatus.value !== 'error') connectionStatus.value = 'disconnected'
           rejectWaiters(new Error('串口连接已断开'))
         },
       }),
     )
-
+    transport = peer
     try {
-      await transport.connect()
+      await peer.connect()
+      if (generation !== connectionGeneration) return
       connectionStatus.value = 'discovering'
-      await discoverPidInstances()
-      const pidIds = instances.value.slice(0, 4).map((pid) => pid.id)
-      while (pidIds.length < 4) pidIds.push(UNUSED_PID_ID)
-      await selectChannels(pidIds)
-      connectionStatus.value = 'connected'
+      await discoverViewerInstances()
+      const viewerIds = instances.value.slice(0, 4).map((instance) => instance.id)
+      while (viewerIds.length < 4) viewerIds.push(UNUSED_VIEWER_ID)
+      await selectChannels(viewerIds)
+      if (generation === connectionGeneration) connectionStatus.value = 'connected'
     } catch (error) {
+      if (generation !== connectionGeneration) return
       const normalized = asError(error)
       errorMessage.value = normalized.message
       connectionStatus.value = 'error'
       rejectWaiters(normalized)
-      await transport.disconnect().catch(() => undefined)
-      transport = undefined
+      await peer.disconnect().catch(() => undefined)
+      if (transport === peer) transport = undefined
     }
   }
 
   async function disconnect() {
+    const generation = ++connectionGeneration
     clearPendingMonitorFrames()
     rejectWaiters(new Error('串口连接已断开'))
-    let disconnected = true
-    await transport?.disconnect().catch((error) => {
-      errorMessage.value = asError(error).message
-      disconnected = false
-    })
+    pendingChannels = undefined
+    requestPending.value = false
+    instances.value = instances.value.map((instance) =>
+      instance.resetState === 'pending' ? { ...instance, resetState: 'unknown' } : instance,
+    )
+    const peer = transport
     transport = undefined
     connectionStatus.value = supported ? 'disconnected' : 'unsupported'
+    let disconnected = true
+    await peer?.disconnect().catch((error) => {
+      if (generation === connectionGeneration) errorMessage.value = asError(error).message
+      disconnected = false
+    })
     return disconnected
   }
 
-  function getInstance(pidId: number) {
-    return instances.value.find((pid) => pid.id === pidId)
+  function getInstance(viewerId: number) {
+    return instances.value.find((pid) => pid.id === viewerId)
   }
 
   return {
@@ -534,10 +646,11 @@ export const usePidStore = defineStore('pid', () => {
     disconnect,
     setHistoryDurationMs,
     setTestMode,
-    discoverPidInstances,
-    refreshPidParameters,
+    discoverViewerInstances,
+    refreshViewerParameters,
     selectChannels,
-    setPid,
+    setViewer,
+    resetViewer,
     getInstance,
   }
 })

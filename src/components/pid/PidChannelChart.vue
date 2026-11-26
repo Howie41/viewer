@@ -13,7 +13,7 @@ import {
 import { LineChart } from 'echarts/charts'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
-import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
+import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
 import type { MonitorChannel, MonitorSample } from '@/stores/pid'
 import type { PidYAxisRange } from '@/stores/pidMonitorPreferences'
 import { buildSeriesData, findNearestSample, sliceChartSamples } from './pidChartSamples'
@@ -58,7 +58,9 @@ const chartElement = ref<HTMLDivElement>()
 const followingLatest = ref(true)
 const expanded = ref(false)
 const visibleDurationMs = ref(props.timeWindowMs)
-const activeChannels = computed(() => props.channels.filter(({ pidId }) => pidId !== UNUSED_PID_ID))
+const activeChannels = computed(() =>
+  props.channels.filter(({ viewerId }) => viewerId !== UNUSED_VIEWER_ID),
+)
 const active = computed(() => activeChannels.value.length > 0)
 const isDark = computed(() => theme.global.current.value.dark)
 
@@ -269,7 +271,7 @@ function getChartOption(): EChartsCoreOption {
             left: 'center',
             top: 'middle',
             style: {
-              text: props.combined ? '四个通道均未绑定 PID 实例' : '未绑定 PID 实例',
+              text: props.combined ? '四个通道均未绑定 Viewer 实例' : '未绑定 Viewer 实例',
               fill: textColor,
               fontSize: 14,
             },
@@ -390,7 +392,7 @@ watch(
   () => props.channels,
   (channels, previous) => {
     const bindingChanged = channels.some(
-      (channel, index) => channel.pidId !== previous[index]?.pidId,
+      (channel, index) => channel.viewerId !== previous[index]?.viewerId,
     )
     if (bindingChanged && !props.combined) {
       followLatest()

@@ -20,7 +20,7 @@ const statusLabels = {
   unsupported: '浏览器不支持串口',
   disconnected: '未连接',
   connecting: '正在连接',
-  discovering: '正在读取 PID',
+  discovering: '正在读取 Viewer',
   connected: '已连接',
   error: '连接错误',
 } as const
@@ -74,7 +74,7 @@ onBeforeUnmount(() => {
     />
     <v-spacer />
     <v-tabs v-model="activeTab" aria-label="工作台页面" density="compact">
-      <v-tab value="monitor" aria-controls="pid-monitor-panel">PID 监视</v-tab>
+      <v-tab value="monitor" aria-controls="pid-monitor-panel">Viewer 监视</v-tab>
       <v-tab value="logs" aria-controls="debug-log-panel">调试日志</v-tab>
     </v-tabs>
   </v-app-bar>
@@ -85,7 +85,7 @@ onBeforeUnmount(() => {
         id="pid-monitor-panel"
         value="monitor"
         role="tabpanel"
-        aria-label="PID 监视"
+        aria-label="Viewer 监视"
         :transition="false"
         :reverse-transition="false"
       >

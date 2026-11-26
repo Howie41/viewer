@@ -1,5 +1,5 @@
 import { computed, ref, shallowReactive, watch } from 'vue'
-import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
+import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
 import type { MonitorChannel } from '@/stores/pid'
 
 export function usePidMonitorPlayback(getChannels: () => readonly MonitorChannel[]) {
@@ -14,12 +14,12 @@ export function usePidMonitorPlayback(getChannels: () => readonly MonitorChannel
     }),
   )
   const hasActiveChannels = computed(() =>
-    getChannels().some((channel) => channel.pidId !== UNUSED_PID_ID),
+    getChannels().some((channel) => channel.viewerId !== UNUSED_VIEWER_ID),
   )
 
   function getSnapshot(channel: MonitorChannel) {
     const snapshot = snapshots.get(channel.id)
-    if (snapshot?.source === channel.samples && snapshot.channel.pidId === channel.pidId) {
+    if (snapshot?.source === channel.samples && snapshot.channel.viewerId === channel.viewerId) {
       return snapshot.channel
     }
   }
@@ -27,7 +27,7 @@ export function usePidMonitorPlayback(getChannels: () => readonly MonitorChannel
   function setPaused(channel: MonitorChannel, paused: boolean) {
     if (!paused) {
       snapshots.delete(channel.id)
-    } else if (channel.pidId !== UNUSED_PID_ID && !getSnapshot(channel)) {
+    } else if (channel.viewerId !== UNUSED_VIEWER_ID && !getSnapshot(channel)) {
       snapshots.set(channel.id, {
         source: channel.samples,
         channel: { ...channel, samples: channel.samples.slice() },

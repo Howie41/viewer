@@ -8,18 +8,13 @@ const open = ref(false)
 const history = usePidHistoryStore()
 const toast = useToastStore()
 
-async function copyParameters({ name, kp, ki, kd }: (typeof history.records)[number]) {
-  const label = `「${name || '空名称'}」`
-  const text = `{
-    .kp = ${kp},
-    .ki = ${ki},
-    .kd = ${kd}
-}`
+async function copyParameters(record: (typeof history.records)[number]) {
+  const label = `「${record.name || '空名称'}」`
   try {
-    await navigator.clipboard.writeText(text)
-    toast.show(`已复制 ${label} 的 PID 参数`, 'success')
+    await navigator.clipboard.writeText(JSON.stringify(record, null, 2))
+    toast.show(`已复制 ${label} 的参数`, 'success')
   } catch {
-    toast.show(`无法复制 ${label} 的 PID 参数`, 'error')
+    toast.show(`无法复制 ${label} 的参数`, 'error')
   }
 }
 
@@ -51,7 +46,7 @@ function clearRecords() {
   const undo = history.clear()
   if (!undo) return
   toast.show(
-    history.errorMessage || `已清空 ${count} 条 PID 历史记录`,
+    history.errorMessage || `已清空 ${count} 条 参数历史记录`,
     history.errorMessage ? 'warning' : 'success',
     {
       label: '撤销',
@@ -62,7 +57,7 @@ function clearRecords() {
           return
         }
         toast.show(
-          history.errorMessage || `已恢复 ${restored} 条 PID 历史记录`,
+          history.errorMessage || `已恢复 ${restored} 条 参数历史记录`,
           history.errorMessage ? 'warning' : 'success',
         )
       },
@@ -72,13 +67,13 @@ function clearRecords() {
 </script>
 
 <template>
-  <v-dialog v-model="open" max-width="680" scrollable>
+  <v-dialog v-model="open" max-width="960" scrollable>
     <template #activator="{ props: activatorProps }">
       <v-btn
         v-bind="activatorProps"
         icon="mdi-history"
-        aria-label="PID 参数历史记录"
-        title="PID 参数历史记录"
+        aria-label="参数历史记录"
+        title="参数历史记录"
         size="small"
         variant="text"
       />
@@ -86,7 +81,7 @@ function clearRecords() {
 
     <v-card>
       <DraggableDialogTitle class="d-flex align-center">
-        <span>PID 参数历史记录</span>
+        <span>参数历史记录</span>
         <v-spacer />
         <v-btn
           icon="mdi-close"
@@ -103,23 +98,27 @@ function clearRecords() {
         <v-table v-if="history.records.length" density="compact">
           <thead>
             <tr>
-              <th scope="col">PID 名称</th>
-              <th scope="col">Kp</th>
-              <th scope="col">Ki</th>
-              <th scope="col">Kd</th>
+              <th scope="col">实例名称</th>
+              <th v-for="index in 5" :key="index" scope="col">参数 {{ index }}</th>
               <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="record in history.records" :key="record.name">
               <td>{{ record.name || '（空名称）' }}</td>
-              <td>{{ record.kp }}</td>
-              <td>{{ record.ki }}</td>
-              <td>{{ record.kd }}</td>
+              <td v-for="index in 5" :key="index">
+                <template v-if="record.parameters[index - 1] !== undefined">
+                  <div class="text-caption text-medium-emphasis">
+                    {{ record.parameterNames[index - 1] || `参数 ${index}` }}
+                  </div>
+                  {{ record.parameters[index - 1] }}
+                </template>
+                <span v-else>—</span>
+              </td>
               <td class="text-no-wrap">
                 <v-btn
                   icon="mdi-content-copy"
-                  :aria-label="`复制 PID ${record.name || '（空名称）'} 的参数`"
+                  :aria-label="`复制实例 ${record.name || '（空名称）'} 的参数`"
                   title="复制参数"
                   size="small"
                   variant="text"
@@ -127,7 +126,7 @@ function clearRecords() {
                 />
                 <v-btn
                   icon="mdi-delete-outline"
-                  :aria-label="`删除 PID ${record.name || '（空名称）'} 的记录`"
+                  :aria-label="`删除实例 ${record.name || '（空名称）'} 的记录`"
                   title="删除记录"
                   size="small"
                   variant="text"
@@ -137,7 +136,7 @@ function clearRecords() {
             </tr>
           </tbody>
         </v-table>
-        <p v-else class="text-medium-emphasis">暂无 PID 参数历史记录</p>
+        <p v-else class="text-medium-emphasis">暂无 参数历史记录</p>
       </v-card-text>
       <v-card-actions>
         <v-btn

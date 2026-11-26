@@ -3,10 +3,10 @@ import { computed, ref } from 'vue'
 import PidChannelActions from '@/components/pid/PidChannelActions.vue'
 import PidChannelChart from '@/components/pid/PidChannelChart.vue'
 import PidHistoryDialog from '@/components/pid/PidHistoryDialog.vue'
-import PidInstanceDialog from '@/components/pid/PidInstanceDialog.vue'
+import ViewerInstanceDialog from '@/components/pid/PidInstanceDialog.vue'
 import PidParametersDialog from '@/components/pid/PidParametersDialog.vue'
 import { usePidMonitorPlayback } from '@/composables/usePidMonitorPlayback'
-import { UNUSED_PID_ID } from '@/protocol/pidProtocol'
+import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
 import { usePidStore } from '@/stores/pid'
 import { usePidMonitorPreferencesStore } from '@/stores/pidMonitorPreferences'
 import { useToastStore } from '@/stores/toast'
@@ -21,7 +21,7 @@ const combinedChannels = computed(() => channels.value.map(({ displayChannel }) 
 const allPaused = computed(
   () =>
     hasActiveChannels.value &&
-    channels.value.every(({ channel, paused }) => channel.pidId === UNUSED_PID_ID || paused),
+    channels.value.every(({ channel, paused }) => channel.viewerId === UNUSED_VIEWER_ID || paused),
 )
 const canConfigurePid = computed(() => pidStore.connected && !pidStore.requestPending)
 const timeWindowMs = computed(() => Math.min(30_000, pidStore.historyDurationMs))
@@ -31,12 +31,12 @@ const fixedYAxisRange = computed(() =>
 const pidDialogOpen = ref(false)
 const selectedChannelId = ref<number>()
 const parametersDialogOpen = ref(false)
-const selectedPidId = ref<number>()
+const selectedViewerId = ref<number>()
 
-function getPidLabel(pidId: number) {
-  if (pidId === UNUSED_PID_ID) return '未使用（PID ID：0xFF）'
-  const name = pidStore.getInstance(pidId)?.name
-  return `PID ID：${pidId}${name ? ` · ${name}` : ''}`
+function getPidLabel(viewerId: number) {
+  if (viewerId === UNUSED_VIEWER_ID) return '未使用（Viewer ID：0xFF）'
+  const name = pidStore.getInstance(viewerId)?.name
+  return `Viewer ID：${viewerId}${name ? ` · ${name}` : ''}`
 }
 
 function openPidSelector(channelId: number) {
@@ -44,8 +44,8 @@ function openPidSelector(channelId: number) {
   pidDialogOpen.value = true
 }
 
-function openPidParameters(pidId: number) {
-  selectedPidId.value = pidId
+function openPidParameters(viewerId: number) {
+  selectedViewerId.value = viewerId
   parametersDialogOpen.value = true
 }
 
@@ -53,7 +53,7 @@ async function refreshChannels() {
   if (!canConfigurePid.value || refreshing.value) return
   refreshing.value = true
   try {
-    await pidStore.selectChannels(pidStore.channels.map((channel) => channel.pidId))
+    await pidStore.selectChannels(pidStore.channels.map((channel) => channel.viewerId))
     toast.show('已重新设置监视通道', 'success')
   } catch (error) {
     toast.show(error instanceof Error ? error.message : '刷新监视通道失败', 'error')
@@ -116,14 +116,14 @@ async function refreshChannels() {
               <v-spacer />
               <PidChannelActions
                 :channel-id="channel.id"
-                :pid-id="channel.pidId"
+                :viewer-id="channel.viewerId"
                 :enabled="canConfigurePid"
                 @select-pid="openPidSelector"
                 @tune-pid="openPidParameters"
               />
             </v-card-title>
             <v-card-subtitle class="pb-3">
-              {{ getPidLabel(channel.pidId) }}{{ paused ? ' · 已暂停' : '' }}
+              {{ getPidLabel(channel.viewerId) }}{{ paused ? ' · 已暂停' : '' }}
             </v-card-subtitle>
           </v-card>
         </v-col>
@@ -139,7 +139,7 @@ async function refreshChannels() {
       >
         <PidChannelChart
           :title="`通道 ${channel.id}`"
-          :subtitle="getPidLabel(channel.pidId)"
+          :subtitle="getPidLabel(channel.viewerId)"
           :channels="[displayChannel]"
           :paused="paused"
           :follow-request="followRequest"
@@ -151,7 +151,7 @@ async function refreshChannels() {
           <template #actions>
             <PidChannelActions
               :channel-id="channel.id"
-              :pid-id="channel.pidId"
+              :viewer-id="channel.viewerId"
               :enabled="canConfigurePid"
               @select-pid="openPidSelector"
               @tune-pid="openPidParameters"
@@ -162,6 +162,6 @@ async function refreshChannels() {
     </v-row>
   </v-container>
 
-  <PidInstanceDialog v-model="pidDialogOpen" :channel-id="selectedChannelId" />
-  <PidParametersDialog v-model="parametersDialogOpen" :pid-id="selectedPidId" />
+  <ViewerInstanceDialog v-model="pidDialogOpen" :channel-id="selectedChannelId" />
+  <PidParametersDialog v-model="parametersDialogOpen" :viewer-id="selectedViewerId" />
 </template>

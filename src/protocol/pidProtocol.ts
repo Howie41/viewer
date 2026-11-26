@@ -1,6 +1,7 @@
 export const FRAME_SOF = 0xa5
 export const FRAME_TYPE_MASK = 0x5a
-export const UNUSED_PID_ID = 0xff
+export const UNUSED_VIEWER_ID = 0xff
+export const PARAMETER_COUNT = 5
 
 const logStart = 0x23
 const carriageReturn = 0x0d
@@ -8,40 +9,49 @@ const lineFeed = 0x0a
 const maxLogFrameLength = 128
 
 export enum FrameType {
-  ReadPid = 0x01,
-  SelectChannels = 0x02,
-  SetPid = 0x03,
-  PidInfo = 0x81,
-  Monitor = 0x84,
-  Ack = 0x83,
+  ReadViewer = 0x11,
+  SelectChannels = 0x12,
+  SetViewer = 0x13,
+  ReadMetadata = 0x14,
+  ResetViewer = 0x15,
+  ViewerInfo = 0x91,
+  Monitor = 0x92,
+  Ack = 0x93,
+  ViewerMetadata = 0x94,
 }
 
-export enum PidInfoStatus {
+export enum ViewerInfoStatus {
   Ok = 0x00,
   NotFound = 0x01,
 }
 
 export enum AckStatus {
   Ok = 0x00,
-  PidNotFound = 0x01,
+  ViewerNotFound = 0x01,
   InvalidParameter = 0x02,
   InvalidChannel = 0x03,
-  CrcError = 0x04,
-  UnsupportedCommand = 0x05,
 }
 
-export type PidInfoFrame = {
-  type: FrameType.PidInfo
-  status: PidInfoStatus
-  pidId: number
+export type ViewerParameters = [number, number, number, number, number]
+export type ViewerParameterNames = [string, string, string, string, string]
+
+export type ViewerInfoFrame = {
+  type: FrameType.ViewerInfo
+  status: ViewerInfoStatus
+  viewerId: number
+  parameters: ViewerParameters
+}
+
+export type ViewerMetadataFrame = {
+  type: FrameType.ViewerMetadata
+  status: ViewerInfoStatus
+  viewerId: number
   name: string
-  kp: number
-  ki: number
-  kd: number
+  parameterNames: ViewerParameterNames
 }
 
 export type MonitorChannelValue = {
-  pidId: number
+  viewerId: number
   ref: number
   measure: number
 }
@@ -54,42 +64,41 @@ export type MonitorFrame = {
 
 export type AckFrame = {
   type: FrameType.Ack
-  commandType: FrameType.SelectChannels | FrameType.SetPid
+  commandType: FrameType.SelectChannels | FrameType.SetViewer | FrameType.ResetViewer
   status: AckStatus
-  pidId: number
-  kp: number
-  ki: number
-  kd: number
+  viewerId: number
+  parameters: ViewerParameters
 }
 
-export type ReceivedFrame = PidInfoFrame | MonitorFrame | AckFrame
+export type ReceivedFrame = ViewerInfoFrame | ViewerMetadataFrame | MonitorFrame | AckFrame
 
 const frameLengths = new Map<FrameType, number>([
-  [FrameType.ReadPid, 5],
+  [FrameType.ReadViewer, 5],
   [FrameType.SelectChannels, 8],
-  [FrameType.SetPid, 17],
-  [FrameType.PidInfo, 52],
+  [FrameType.SetViewer, 25],
+  [FrameType.ReadMetadata, 5],
+  [FrameType.ResetViewer, 5],
+  [FrameType.ViewerInfo, 26],
   [FrameType.Monitor, 44],
-  [FrameType.Ack, 21],
+  [FrameType.Ack, 27],
+  [FrameType.ViewerMetadata, 63],
 ])
 
-export class PidProtocolError extends Error {
+export class ViewerProtocolError extends Error {
   constructor(message: string) {
     super(message)
-    this.name = 'PidProtocolError'
+    this.name = 'ViewerProtocolError'
   }
 }
 
 export function crc16CcittFalse(bytes: Uint8Array) {
   let crc = 0xffff
-
   for (const byte of bytes) {
     crc ^= byte << 8
     for (let bit = 0; bit < 8; bit += 1) {
       crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff
     }
   }
-
   return crc
 }
 
@@ -98,112 +107,160 @@ function encodeFrame(type: FrameType, payload: Uint8Array) {
   frame[0] = FRAME_SOF
   frame[1] = type ^ FRAME_TYPE_MASK
   frame.set(payload, 2)
-
-  const crc = crc16CcittFalse(frame.subarray(1, frame.length - 2))
   const view = new DataView(frame.buffer)
-  view.setUint16(frame.length - 2, crc, true)
+  view.setUint16(frame.length - 2, crc16CcittFalse(frame.subarray(1, -2)), true)
   return frame
 }
 
-export function encodeReadPid(pidId: number) {
-  return encodeFrame(FrameType.ReadPid, Uint8Array.of(pidId))
+function validateViewerId(viewerId: number) {
+  if (!Number.isInteger(viewerId) || viewerId < 0 || viewerId >= UNUSED_VIEWER_ID) {
+    throw new ViewerProtocolError('无效 Viewer 编号')
+  }
 }
 
-export function encodeSelectChannels(pidIds: readonly number[]) {
-  if (pidIds.length !== 4) throw new PidProtocolError('SELECT_CHANNELS 必须包含 4 个通道')
-  return encodeFrame(FrameType.SelectChannels, Uint8Array.from(pidIds))
+export function encodeReadViewer(viewerId: number) {
+  validateViewerId(viewerId)
+  return encodeFrame(FrameType.ReadViewer, Uint8Array.of(viewerId))
 }
 
-export function encodeSetPid(pidId: number, kp: number, ki: number, kd: number) {
-  if (!Number.isInteger(pidId) || pidId < 0 || pidId >= UNUSED_PID_ID) {
-    throw new PidProtocolError('无效 PID 编号')
+export function encodeReadMetadata(viewerId: number) {
+  validateViewerId(viewerId)
+  return encodeFrame(FrameType.ReadMetadata, Uint8Array.of(viewerId))
+}
+
+export function encodeResetViewer(viewerId: number) {
+  validateViewerId(viewerId)
+  return encodeFrame(FrameType.ResetViewer, Uint8Array.of(viewerId))
+}
+
+export function encodeSelectChannels(viewerIds: readonly number[]) {
+  if (viewerIds.length !== 4) throw new ViewerProtocolError('SELECT_CHANNELS 必须包含 4 个通道')
+  const selected = new Set<number>()
+  for (const id of viewerIds) {
+    if (id === UNUSED_VIEWER_ID) continue
+    validateViewerId(id)
+    if (selected.has(id)) throw new ViewerProtocolError('监视通道不能重复绑定同一实例')
+    selected.add(id)
   }
-  if (![kp, ki, kd].every((value) => Number.isFinite(Math.fround(value)))) {
-    throw new PidProtocolError('PID 参数必须是有限的 float32 数值')
+  return encodeFrame(FrameType.SelectChannels, Uint8Array.from(viewerIds))
+}
+
+export function encodeSetViewer(viewerId: number, parameters: readonly number[]) {
+  validateViewerId(viewerId)
+  if (
+    parameters.length !== PARAMETER_COUNT ||
+    !Array.from(parameters).every((value) => Number.isFinite(Math.fround(value)))
+  ) {
+    throw new ViewerProtocolError('必须提供五个有限的 float32 参数')
   }
-  const payload = new Uint8Array(13)
+  const payload = new Uint8Array(21)
   const view = new DataView(payload.buffer)
-  view.setUint8(0, pidId)
-  view.setFloat32(1, kp, true)
-  view.setFloat32(5, ki, true)
-  view.setFloat32(9, kd, true)
-  return encodeFrame(FrameType.SetPid, payload)
+  view.setUint8(0, viewerId)
+  parameters.forEach((value, index) => view.setFloat32(1 + index * 4, value, true))
+  return encodeFrame(FrameType.SetViewer, payload)
 }
 
-function decodePidInfo(view: DataView, frame: Uint8Array): PidInfoFrame {
+function decodeParameters(view: DataView, offset: number): ViewerParameters {
+  return [
+    view.getFloat32(offset, true),
+    view.getFloat32(offset + 4, true),
+    view.getFloat32(offset + 8, true),
+    view.getFloat32(offset + 12, true),
+    view.getFloat32(offset + 16, true),
+  ]
+}
+
+function decodeMetadata(view: DataView, frame: Uint8Array): ViewerMetadataFrame {
+  const decoder = new TextDecoder()
   const nameBytes = frame.subarray(4, 36)
   const terminator = nameBytes.indexOf(0)
-  const name = new TextDecoder().decode(
-    terminator === -1 ? nameBytes : nameBytes.subarray(0, terminator),
-  )
-
+  const parameterName = (index: number) => {
+    const bytes = frame.subarray(36 + index * 5, 41 + index * 5)
+    let length = bytes.length
+    while (length > 0 && bytes[length - 1] === 0) length -= 1
+    return decoder.decode(bytes.subarray(0, length))
+  }
   return {
-    type: FrameType.PidInfo,
-    status: view.getUint8(2) as PidInfoStatus,
-    pidId: view.getUint8(3),
-    name,
-    kp: view.getFloat32(36, true),
-    ki: view.getFloat32(40, true),
-    kd: view.getFloat32(44, true),
+    type: FrameType.ViewerMetadata,
+    status: view.getUint8(2) as ViewerInfoStatus,
+    viewerId: view.getUint8(3),
+    name: decoder.decode(terminator === -1 ? nameBytes : nameBytes.subarray(0, terminator)),
+    parameterNames: [
+      parameterName(0),
+      parameterName(1),
+      parameterName(2),
+      parameterName(3),
+      parameterName(4),
+    ],
   }
 }
 
 function decodeMonitor(view: DataView): MonitorFrame {
   const channels: MonitorChannelValue[] = []
-
   for (let index = 0; index < 4; index += 1) {
     const offset = 6 + index * 9
     channels.push({
-      pidId: view.getUint8(offset),
+      viewerId: view.getUint8(offset),
       ref: view.getFloat32(offset + 1, true),
       measure: view.getFloat32(offset + 5, true),
     })
   }
-
-  return {
-    type: FrameType.Monitor,
-    timestamp: view.getUint32(2, true),
-    channels,
-  }
-}
-
-function decodeAck(view: DataView): AckFrame {
-  return {
-    type: FrameType.Ack,
-    commandType: view.getUint8(2) as FrameType.SelectChannels | FrameType.SetPid,
-    status: view.getUint8(3) as AckStatus,
-    pidId: view.getUint8(4),
-    kp: view.getFloat32(5, true),
-    ki: view.getFloat32(9, true),
-    kd: view.getFloat32(13, true),
-  }
+  return { type: FrameType.Monitor, timestamp: view.getUint32(2, true), channels }
 }
 
 export function decodeFrame(frame: Uint8Array): ReceivedFrame {
-  if (frame[0] !== FRAME_SOF) throw new PidProtocolError('无效帧头')
-
+  if (frame[0] !== FRAME_SOF) throw new ViewerProtocolError('无效帧头')
   const type = (frame[1] ^ FRAME_TYPE_MASK) as FrameType
-  const expectedLength = frameLengths.get(type)
-  if (!expectedLength || frame.length !== expectedLength) throw new PidProtocolError('无效帧长度')
-
+  if (frame.length !== frameLengths.get(type)) throw new ViewerProtocolError('无效帧长度')
   const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength)
-  const expectedCrc = view.getUint16(frame.length - 2, true)
-  const actualCrc = crc16CcittFalse(frame.subarray(1, frame.length - 2))
-  if (actualCrc !== expectedCrc) throw new PidProtocolError('CRC 校验失败')
-
+  if (crc16CcittFalse(frame.subarray(1, -2)) !== view.getUint16(frame.length - 2, true)) {
+    throw new ViewerProtocolError('CRC 校验失败')
+  }
   switch (type) {
-    case FrameType.PidInfo:
-      return decodePidInfo(view, frame)
+    case FrameType.ViewerInfo:
+      return {
+        type,
+        status: view.getUint8(2) as ViewerInfoStatus,
+        viewerId: view.getUint8(3),
+        parameters: decodeParameters(view, 4),
+      }
+    case FrameType.ViewerMetadata:
+      return decodeMetadata(view, frame)
     case FrameType.Monitor:
       return decodeMonitor(view)
     case FrameType.Ack:
-      return decodeAck(view)
+      return {
+        type,
+        commandType: view.getUint8(2) as AckFrame['commandType'],
+        status: view.getUint8(3) as AckStatus,
+        viewerId: view.getUint8(4),
+        parameters: decodeParameters(view, 5),
+      }
     default:
-      throw new PidProtocolError(`不支持的接收帧类型：0x${type.toString(16)}`)
+      throw new ViewerProtocolError(`不支持的接收帧类型：0x${type.toString(16)}`)
   }
 }
 
-export class PidFrameParser {
+// 在疑似日志正文内优先识别完整且 CRC 正确的 Viewer 帧，恢复受损二进制帧后的同步。
+function findViewerFrameStart(bytes: Uint8Array, start: number, end: number) {
+  let offset = bytes.indexOf(FRAME_SOF, start)
+  while (offset !== -1 && offset < end) {
+    const type = (bytes[offset + 1] ^ FRAME_TYPE_MASK) as FrameType
+    const length = frameLengths.get(type)
+    if (length && offset + length <= bytes.length) {
+      try {
+        decodeFrame(bytes.subarray(offset, offset + length))
+        return offset
+      } catch {
+        // 继续寻找下一个完整且校验通过的帧。
+      }
+    }
+    offset = bytes.indexOf(FRAME_SOF, offset + 1)
+  }
+  return -1
+}
+
+export class ViewerFrameParser {
   private buffer = new Uint8Array()
 
   private readonly textDecoder = new TextDecoder()
@@ -223,6 +280,12 @@ export class PidFrameParser {
         while (end + 1 < combined.length && end - offset < maxLogFrameLength - 1) {
           if (combined[end] === carriageReturn && combined[end + 1] === lineFeed) break
           end += 1
+        }
+
+        const viewerStart = findViewerFrameStart(combined, offset + 1, end)
+        if (viewerStart !== -1) {
+          offset = viewerStart
+          continue
         }
 
         if (
