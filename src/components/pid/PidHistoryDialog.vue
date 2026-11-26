@@ -8,16 +8,6 @@ const open = ref(false)
 const history = usePidHistoryStore()
 const toast = useToastStore()
 
-async function copyParameters(record: (typeof history.records)[number]) {
-  const label = `「${record.name || '空名称'}」`
-  try {
-    await navigator.clipboard.writeText(JSON.stringify(record, null, 2))
-    toast.show(`已复制 ${label} 的参数`, 'success')
-  } catch {
-    toast.show(`无法复制 ${label} 的参数`, 'error')
-  }
-}
-
 function removeRecord(name: string) {
   const undo = history.remove(name)
   if (!undo) return
@@ -71,12 +61,21 @@ function clearRecords() {
     <template #activator="{ props: activatorProps }">
       <v-btn
         v-bind="activatorProps"
-        icon="mdi-history"
-        aria-label="参数历史记录"
+        icon
+        :aria-label="`参数历史记录，共 ${history.records.length} 条`"
         title="参数历史记录"
         size="small"
         variant="text"
-      />
+      >
+        <v-badge
+          :content="history.records.length"
+          :label="`已保存 ${history.records.length} 条参数历史记录`"
+          color="primary"
+          floating
+        >
+          <v-icon icon="mdi-history" />
+        </v-badge>
+      </v-btn>
     </template>
 
     <v-card>
@@ -116,14 +115,6 @@ function clearRecords() {
                 <span v-else>—</span>
               </td>
               <td class="text-no-wrap">
-                <v-btn
-                  icon="mdi-content-copy"
-                  :aria-label="`复制实例 ${record.name || '（空名称）'} 的参数`"
-                  title="复制参数"
-                  size="small"
-                  variant="text"
-                  @click="copyParameters(record)"
-                />
                 <v-btn
                   icon="mdi-delete-outline"
                   :aria-label="`删除实例 ${record.name || '（空名称）'} 的记录`"
