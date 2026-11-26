@@ -170,8 +170,6 @@ watch(
             :key="index"
             v-model="draft[index]"
             :label="instance?.parameterNames[index] || `参数 ${index + 1}`"
-            :hint="`最近读取：${instance?.parameters[index] ?? '—'}`"
-            persistent-hint
             type="number"
             step="any"
             :rules="parameterRules"
