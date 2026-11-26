@@ -29,7 +29,6 @@ const fixedYAxisRange = computed(() =>
   preferences.yAxis.mode === 'fixed' ? preferences.yAxis : undefined,
 )
 const pidDialogOpen = ref(false)
-const selectedChannelId = ref<number>()
 const parametersDialogOpen = ref(false)
 const selectedViewerId = ref<number>()
 
@@ -37,11 +36,6 @@ function getPidLabel(viewerId: number) {
   if (viewerId === UNUSED_VIEWER_ID) return '未使用（Viewer ID：0xFF）'
   const name = pidStore.getInstance(viewerId)?.name
   return `Viewer ID：${viewerId}${name ? ` · ${name}` : ''}`
-}
-
-function openPidSelector(channelId: number) {
-  selectedChannelId.value = channelId
-  pidDialogOpen.value = true
 }
 
 function openPidParameters(viewerId: number) {
@@ -83,6 +77,14 @@ async function refreshChannels() {
       >
         全部暂停
       </v-btn>
+      <v-btn
+        prepend-icon="mdi-checkbox-multiple-marked-outline"
+        variant="tonal"
+        :disabled="!canConfigurePid"
+        @click="pidDialogOpen = true"
+      >
+        通道选择
+      </v-btn>
       <PidHistoryDialog />
       <v-spacer />
       <v-btn
@@ -118,7 +120,6 @@ async function refreshChannels() {
                 :channel-id="channel.id"
                 :viewer-id="channel.viewerId"
                 :enabled="canConfigurePid"
-                @select-pid="openPidSelector"
                 @tune-pid="openPidParameters"
               />
             </v-card-title>
@@ -153,7 +154,6 @@ async function refreshChannels() {
               :channel-id="channel.id"
               :viewer-id="channel.viewerId"
               :enabled="canConfigurePid"
-              @select-pid="openPidSelector"
               @tune-pid="openPidParameters"
             />
           </template>
@@ -162,6 +162,6 @@ async function refreshChannels() {
     </v-row>
   </v-container>
 
-  <ViewerInstanceDialog v-model="pidDialogOpen" :channel-id="selectedChannelId" />
+  <ViewerInstanceDialog v-model="pidDialogOpen" />
   <PidParametersDialog v-model="parametersDialogOpen" :viewer-id="selectedViewerId" />
 </template>

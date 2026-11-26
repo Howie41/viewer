@@ -1,38 +1,56 @@
 <script setup lang="ts">
 import DraggableDialogTitle from '@/components/DraggableDialogTitle.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
 import { usePidStore } from '@/stores/pid'
 import { useToastStore } from '@/stores/toast'
 
-const props = defineProps<{
-  modelValue: boolean
-  channelId?: number
-}>()
-const emit = defineEmits<{
-  'update:modelValue': [value: boolean]
-}>()
+const props = defineProps<{ modelValue: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const pidStore = usePidStore()
+const toast = useToastStore()
 const loading = ref(false)
 const saving = ref(false)
-const toast = useToastStore()
+const selectedIds = ref<number[]>([])
+const selectionLimit = 4
+const busy = computed(
+  () => loading.value || saving.value || !pidStore.connected || pidStore.requestPending,
+)
 
-const selectedChannel = computed(() =>
-  pidStore.channels.find((channel) => channel.id === props.channelId),
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) {
+      selectedIds.value = [
+        ...new Set(
+          pidStore.channels
+            .map((channel) => channel.viewerId)
+            .filter((viewerId) => viewerId !== UNUSED_VIEWER_ID),
+        ),
+      ]
+    }
+  },
+  { immediate: true },
 )
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-function assignedChannelId(viewerId: number) {
-  return pidStore.channels.find(
-    (channel) => channel.id !== props.channelId && channel.viewerId === viewerId,
-  )?.id
+function selectionOrder(viewerId: number) {
+  return selectedIds.value.indexOf(viewerId) + 1
 }
 
-function isAssignedElsewhere(viewerId: number) {
-  return assignedChannelId(viewerId) !== undefined
+function instanceDisabled(viewerId: number) {
+  return busy.value || (!selectionOrder(viewerId) && selectedIds.value.length >= selectionLimit)
+}
+
+function toggleInstance(viewerId: number) {
+  if (busy.value) return
+  const index = selectedIds.value.indexOf(viewerId)
+  if (index !== -1) selectedIds.value.splice(index, 1)
+  else if (selectedIds.value.length < selectionLimit) selectedIds.value.push(viewerId)
 }
 
 function updateDialog(value: boolean) {
@@ -40,13 +58,13 @@ function updateDialog(value: boolean) {
   emit('update:modelValue', value)
 }
 
-async function refreshViewerInstances(notify = false) {
-  if (!pidStore.connected || loading.value || pidStore.requestPending) return
-
+async function refreshViewerInstances() {
+  if (busy.value) return
   loading.value = true
   try {
     await pidStore.discoverViewerInstances()
-    if (notify) toast.show('已刷新 Viewer 实例', 'success')
+    selectedIds.value = selectedIds.value.filter((id) => pidStore.getInstance(id))
+    toast.show('已刷新 Viewer 实例', 'success')
   } catch (error) {
     toast.show(getErrorMessage(error), 'error')
   } finally {
@@ -54,33 +72,17 @@ async function refreshViewerInstances(notify = false) {
   }
 }
 
-async function selectViewerInstance(viewerId: number) {
-  const channel = selectedChannel.value
-  if (
-    !channel ||
-    !pidStore.connected ||
-    loading.value ||
-    saving.value ||
-    pidStore.requestPending ||
-    isAssignedElsewhere(viewerId)
-  )
-    return
-  if (channel.viewerId === viewerId) {
-    updateDialog(false)
-    return
-  }
-
+async function applySelection() {
+  if (busy.value) return
+  const viewerIds = [...selectedIds.value]
+  while (viewerIds.length < selectionLimit) viewerIds.push(UNUSED_VIEWER_ID)
   saving.value = true
-  const name = pidStore.getInstance(viewerId)?.name || '空名称'
   try {
-    const viewerIds = pidStore.channels.map((item) =>
-      item.id === channel.id ? viewerId : item.viewerId,
-    )
     await pidStore.selectChannels(viewerIds)
-    toast.show(`监视通道已绑定实例「${name}」`, 'success')
+    toast.show(selectedIds.value.length ? '已按选择顺序分配监视通道' : '已清空监视通道', 'success')
     emit('update:modelValue', false)
   } catch (error) {
-    toast.show(`绑定实例「${name}」失败：${getErrorMessage(error)}`, 'error')
+    toast.show(`设置通道失败：${getErrorMessage(error)}`, 'error')
   } finally {
     saving.value = false
   }
@@ -91,13 +93,13 @@ async function selectViewerInstance(viewerId: number) {
   <v-dialog
     :model-value="modelValue"
     :persistent="saving"
-    max-width="560"
+    max-width="720"
     scrollable
     @update:model-value="updateDialog"
   >
     <v-card>
       <DraggableDialogTitle class="d-flex align-center">
-        <span>选择通道 {{ channelId }} 的 Viewer 实例</span>
+        <span>选择 Viewer 实例</span>
         <v-spacer />
         <v-btn
           icon="mdi-refresh"
@@ -107,7 +109,7 @@ async function selectViewerInstance(viewerId: number) {
           :loading="loading"
           size="small"
           variant="text"
-          @click="refreshViewerInstances(true)"
+          @click="refreshViewerInstances"
         />
         <v-btn
           icon="mdi-close"
@@ -122,48 +124,58 @@ async function selectViewerInstance(viewerId: number) {
       <v-progress-linear v-if="loading" color="primary" indeterminate />
 
       <v-card-text>
-        <v-list v-if="pidStore.instances.length" lines="three">
-          <v-list-item
-            v-for="pid in pidStore.instances"
-            :key="pid.id"
-            :active="selectedChannel?.viewerId === pid.id"
-            :disabled="
-              loading ||
-              saving ||
-              !pidStore.connected ||
-              pidStore.requestPending ||
-              isAssignedElsewhere(pid.id)
-            "
+        <div class="d-flex flex-wrap align-center ga-2 mb-4" aria-live="polite">
+          <v-chip
+            v-for="(viewerId, index) in selectedIds"
+            :key="viewerId"
             color="primary"
-            rounded="lg"
-            @click="selectViewerInstance(pid.id)"
+            :closable="!busy"
+            @click:close="toggleInstance(viewerId)"
           >
-            <template #prepend>
-              <v-avatar color="primary" size="36" variant="tonal">
-                {{ pid.id }}
-              </v-avatar>
-            </template>
+            通道 {{ index }} · {{ pidStore.getInstance(viewerId)?.name || `Viewer ${viewerId}` }}
+          </v-chip>
+          <span v-if="!selectedIds.length" class="text-body-2 text-medium-emphasis">
+            未选择实例
+          </span>
+        </div>
 
-            <v-list-item-title>{{ pid.name || `Viewer ${pid.id}` }}</v-list-item-title>
-            <v-list-item-subtitle class="text-wrap">
-              Viewer ID：{{ pid.id }}
-              <span v-for="(value, index) in pid.parameters" :key="index" class="ms-2">
-                {{ pid.parameterNames[index] || `参数 ${index + 1}` }} {{ value }}
-              </span>
-              <template v-if="isAssignedElsewhere(pid.id)">
-                · 已由通道 {{ assignedChannelId(pid.id) }} 使用
-              </template>
-            </v-list-item-subtitle>
-
-            <template #append>
-              <v-icon
-                v-if="selectedChannel?.viewerId === pid.id"
-                icon="mdi-check-circle"
-                color="primary"
-              />
-            </template>
-          </v-list-item>
-        </v-list>
+        <v-row v-if="pidStore.instances.length" dense>
+          <v-col v-for="pid in pidStore.instances" :key="pid.id" cols="12" sm="6">
+            <v-card
+              tag="button"
+              type="button"
+              class="w-100 h-100 pa-4 text-start"
+              :variant="selectionOrder(pid.id) ? 'tonal' : 'outlined'"
+              :color="selectionOrder(pid.id) ? 'primary' : undefined"
+              :disabled="instanceDisabled(pid.id)"
+              :aria-disabled="instanceDisabled(pid.id)"
+              :tabindex="instanceDisabled(pid.id) ? -1 : 0"
+              :aria-pressed="selectionOrder(pid.id) > 0"
+              :aria-label="`${pid.name || `Viewer ${pid.id}`}，Viewer ID ${pid.id}${selectionOrder(pid.id) ? `，已选第 ${selectionOrder(pid.id)} 项` : '，未选择'}`"
+              @click="toggleInstance(pid.id)"
+            >
+              <div class="d-flex align-center ga-3">
+                <span class="flex-grow-1">
+                  <span class="d-block text-subtitle-1 text-wrap">
+                    {{ pid.name || `Viewer ${pid.id}` }}
+                  </span>
+                  <span class="d-block text-caption text-medium-emphasis">
+                    Viewer ID：{{ pid.id }}
+                  </span>
+                </span>
+                <v-avatar v-if="selectionOrder(pid.id)" color="primary" size="28">
+                  <span class="text-body-2 font-weight-bold">{{ selectionOrder(pid.id) }}</span>
+                </v-avatar>
+                <v-icon v-else icon="mdi-checkbox-blank-circle-outline" color="medium-emphasis" />
+              </div>
+              <div class="text-caption text-medium-emphasis text-wrap mt-2">
+                <span v-for="(value, index) in pid.parameters" :key="index" class="me-2">
+                  {{ pid.parameterNames[index] || `参数 ${index + 1}` }} {{ value }}
+                </span>
+              </div>
+            </v-card>
+          </v-col>
+        </v-row>
 
         <v-empty-state
           v-else-if="!loading"
@@ -172,6 +184,23 @@ async function selectViewerInstance(viewerId: number) {
           text="请确认下位机已注册 Viewer 实例，然后重新遍历。"
         />
       </v-card-text>
+
+      <v-divider />
+      <v-card-actions class="px-4 py-3">
+        <span class="text-body-2" aria-live="polite">已选 {{ selectedIds.length }} / 4</span>
+        <v-btn :disabled="busy || !selectedIds.length" @click="selectedIds = []">清空</v-btn>
+        <v-spacer />
+        <v-btn :disabled="saving" @click="updateDialog(false)">取消</v-btn>
+        <v-btn
+          color="primary"
+          variant="flat"
+          :disabled="busy"
+          :loading="saving"
+          @click="applySelection"
+        >
+          确定
+        </v-btn>
+      </v-card-actions>
     </v-card>
   </v-dialog>
 </template>

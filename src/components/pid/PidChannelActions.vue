@@ -8,7 +8,6 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
-  selectPid: [channelId: number]
   tunePid: [viewerId: number]
 }>()
 </script>
@@ -22,14 +21,5 @@ const emit = defineEmits<{
     size="small"
     variant="text"
     @click="emit('tunePid', viewerId)"
-  />
-  <v-btn
-    icon="mdi-list-box-outline"
-    :aria-label="`为通道 ${channelId} 选择 Viewer 实例`"
-    title="选择 Viewer 实例"
-    :disabled="!enabled"
-    size="small"
-    variant="text"
-    @click="emit('selectPid', channelId)"
   />
 </template>
