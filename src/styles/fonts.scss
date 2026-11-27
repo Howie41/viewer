@@ -1,0 +1,20 @@
+@use 'sass:list';
+@use './typography';
+
+// 在线加载现有界面使用的 Latin 正体字重，不将字体文件打入应用。
+@each $weight in 400, 500, 700 {
+  @font-face {
+    font-family: list.nth(typography.$font-family, 1);
+    font-style: normal;
+    font-weight: $weight;
+    font-display: swap;
+    font-feature-settings: typography.$font-features;
+    src: url('https://cdn.jsdelivr.net/fontsource/fonts/maple-mono@5.3.0/latin-#{$weight}-normal.woff2')
+      format('woff2');
+  }
+}
+
+:root {
+  font-variant-ligatures: none;
+  font-feature-settings: typography.$font-features;
+}
