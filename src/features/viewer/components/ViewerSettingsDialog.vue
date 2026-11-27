@@ -3,15 +3,12 @@ import DraggableDialogTitle from '@/components/DraggableDialogTitle.vue'
 import { ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import { themePreferenceStorageKey } from '@/plugins/vuetify'
+import { maximumHistoryDurationMs, minimumHistoryDurationMs, useViewerStore } from '@/stores/viewer'
 import {
-  isValidLogLimit,
-  maximumLogLimit,
-  minimumLogLimit,
-  useDebugLogStore,
-} from '@/stores/debugLog'
-import { maximumHistoryDurationMs, minimumHistoryDurationMs, usePidStore } from '@/stores/pid'
-import { isValidPidYAxisRange, usePidMonitorPreferencesStore } from '@/stores/pidMonitorPreferences'
-import type { PidMonitorLayout, PidYAxisMode } from '@/stores/pidMonitorPreferences'
+  isValidViewerYAxisRange,
+  useViewerMonitorPreferencesStore,
+} from '@/stores/viewerMonitorPreferences'
+import type { ViewerMonitorLayout, ViewerYAxisMode } from '@/stores/viewerMonitorPreferences'
 import { useToastStore } from '@/stores/toast'
 
 const props = defineProps<{
@@ -21,9 +18,8 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
 }>()
 
-const pidStore = usePidStore()
-const monitorPreferences = usePidMonitorPreferencesStore()
-const log = useDebugLogStore()
+const viewerStore = useViewerStore()
+const monitorPreferences = useViewerMonitorPreferencesStore()
 const toast = useToastStore()
 const theme = useTheme()
 const themeOptions = [
@@ -37,19 +33,17 @@ const monitorLayoutOptions = [
   { title: '分通道视图', value: 'split' },
   { title: '混合视图', value: 'combined' },
 ] as const
-const monitorLayout = ref<PidMonitorLayout>(monitorPreferences.layout)
+const monitorLayout = ref<ViewerMonitorLayout>(monitorPreferences.layout)
 const yAxisModeOptions = [
   { title: '实时自适应', value: 'auto' },
   { title: '固定范围', value: 'fixed' },
 ] as const
-const yAxisMode = ref<PidYAxisMode>(monitorPreferences.yAxis.mode)
+const yAxisMode = ref<ViewerYAxisMode>(monitorPreferences.yAxis.mode)
 const yAxisMin = ref(String(monitorPreferences.yAxis.min))
 const yAxisMax = ref(String(monitorPreferences.yAxis.max))
 const yAxisError = ref('')
-const historyDurationSeconds = ref(pidStore.historyDurationMs / 1000)
-const testModeEnabled = ref(pidStore.testMode)
-const logLimit = ref(log.limit)
-const logLimitError = ref('')
+const historyDurationSeconds = ref(viewerStore.historyDurationMs / 1000)
+const testModeEnabled = ref(viewerStore.testMode)
 const errorMessage = ref('')
 
 const minimumHistorySeconds = minimumHistoryDurationMs / 1000
@@ -70,30 +64,23 @@ function saveSettings() {
     return
   }
 
-  const limit = Number(logLimit.value)
-  if (!isValidLogLimit(limit)) {
-    logLimitError.value = `请输入 ${minimumLogLimit} 至 ${maximumLogLimit} 之间的整数`
-    return
-  }
-
   let { min, max } = monitorPreferences.yAxis
   if (yAxisMode.value === 'fixed') {
     min = Number(yAxisMin.value.trim() || NaN)
     max = Number(yAxisMax.value.trim() || NaN)
-    if (!isValidPidYAxisRange(min, max)) {
+    if (!isValidViewerYAxisRange(min, max)) {
       yAxisError.value = '请输入有效数值，且纵轴最小值必须小于最大值。'
       return
     }
   }
 
-  if (!pidStore.setTestMode(testModeEnabled.value)) {
+  if (!viewerStore.setTestMode(testModeEnabled.value)) {
     toast.show('连接或读取串口期间不能启用测试模式', 'warning')
     return
   }
-  pidStore.setHistoryDurationMs(duration * 1000)
+  viewerStore.setHistoryDurationMs(duration * 1000)
   monitorPreferences.setLayout(monitorLayout.value)
   monitorPreferences.setYAxis({ mode: yAxisMode.value, min, max })
-  log.setLimit(limit)
   theme.change(themePreference.value)
   localStorage.setItem(themePreferenceStorageKey, themePreference.value)
   closeDialog()
@@ -106,15 +93,13 @@ watch(
     if (!open) return
     const activeTheme = theme.global.current.value.dark ? 'dark' : 'light'
     themePreference.value = theme.isSystem.value ? 'system' : activeTheme
-    historyDurationSeconds.value = pidStore.historyDurationMs / 1000
+    historyDurationSeconds.value = viewerStore.historyDurationMs / 1000
     monitorLayout.value = monitorPreferences.layout
     yAxisMode.value = monitorPreferences.yAxis.mode
     yAxisMin.value = String(monitorPreferences.yAxis.min)
     yAxisMax.value = String(monitorPreferences.yAxis.max)
     yAxisError.value = ''
-    testModeEnabled.value = pidStore.testMode
-    logLimit.value = log.limit
-    logLimitError.value = ''
+    testModeEnabled.value = viewerStore.testMode
     errorMessage.value = ''
   },
 )
@@ -132,7 +117,7 @@ watch([yAxisMode, yAxisMin, yAxisMax], () => {
   >
     <v-card>
       <DraggableDialogTitle class="d-flex align-center">
-        <span>设置</span>
+        <span>Viewer 设置</span>
         <v-spacer />
         <v-btn
           icon="mdi-close"
@@ -214,28 +199,12 @@ watch([yAxisMode, yAxisMin, yAxisMax], () => {
           v-model="testModeEnabled"
           color="primary"
           label="测试模式"
-          :disabled="pidStore.connected || pidStore.busy"
+          :disabled="viewerStore.connected || viewerStore.busy"
           hide-details="auto"
         />
         <div class="text-body-2 text-medium-emphasis ml-1 mt-1">
           未连接时，以 100 Hz 向通道 0 输出独立生成的阶跃测试数据，不经过串口传输层。
         </div>
-
-        <v-divider class="my-4" />
-        <h2 class="text-subtitle-1 font-weight-medium mb-2">调试日志</h2>
-        <v-text-field
-          v-model.number="logLimit"
-          label="最大记录数"
-          type="number"
-          suffix="条"
-          :min="minimumLogLimit"
-          :max="maximumLogLimit"
-          :step="1"
-          :error-messages="logLimitError"
-          :hint="`允许设置 ${minimumLogLimit} 至 ${maximumLogLimit} 条。达到上限后，新日志会替换最旧的记录。`"
-          persistent-hint
-          @update:model-value="logLimitError = ''"
-        />
       </v-card-text>
 
       <v-card-actions>

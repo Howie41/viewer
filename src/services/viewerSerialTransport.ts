@@ -1,5 +1,5 @@
-import { ViewerFrameParser } from '@/protocol/pidProtocol'
-import type { ReceivedFrame } from '@/protocol/pidProtocol'
+import { ViewerFrameParser } from '@/protocol/viewerProtocol'
+import type { ReceivedFrame } from '@/protocol/viewerProtocol'
 
 type SerialOptions = {
   baudRate: number
@@ -24,7 +24,7 @@ type SerialNavigator = Navigator & {
   serial?: WebSerialApi
 }
 
-export type PidSerialTransportOptions = {
+export type ViewerSerialTransportOptions = {
   onFrame: (frame: ReceivedFrame) => void
   onLogs: (lines: readonly string[]) => void
   onError: (error: Error) => void
@@ -35,7 +35,7 @@ function asError(error: unknown) {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-export class PidSerialTransport {
+export class ViewerSerialTransport {
   private readonly parser = new ViewerFrameParser()
   private port: WebSerialPort | undefined
   private reader: ReadableStreamDefaultReader<Uint8Array> | undefined
@@ -45,7 +45,7 @@ export class PidSerialTransport {
   private connectionGeneration = 0
   private writeQueue = Promise.resolve()
 
-  constructor(private readonly options: PidSerialTransportOptions) {}
+  constructor(private readonly options: ViewerSerialTransportOptions) {}
 
   static isSupported() {
     return 'serial' in navigator

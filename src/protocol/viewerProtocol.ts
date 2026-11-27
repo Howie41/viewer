@@ -1,6 +1,6 @@
 export const FRAME_SOF = 0xa5
 export const FRAME_TYPE_MASK = 0x5a
-export const UNUSED_VIEWER_ID = 0xff
+export const UNUSED_OBJECT_ID = 0xff
 export const PARAMETER_COUNT = 5
 
 const logStart = 0x23
@@ -9,49 +9,49 @@ const lineFeed = 0x0a
 const maxLogFrameLength = 128
 
 export enum FrameType {
-  ReadViewer = 0x11,
+  ReadObject = 0x11,
   SelectChannels = 0x12,
-  SetViewer = 0x13,
+  SetObject = 0x13,
   ReadMetadata = 0x14,
-  ResetViewer = 0x15,
-  ViewerInfo = 0x91,
+  ResetObject = 0x15,
+  ObjectInfo = 0x91,
   Monitor = 0x92,
   Ack = 0x93,
-  ViewerMetadata = 0x94,
+  ObjectMetadata = 0x94,
 }
 
-export enum ViewerInfoStatus {
+export enum ObjectInfoStatus {
   Ok = 0x00,
   NotFound = 0x01,
 }
 
 export enum AckStatus {
   Ok = 0x00,
-  ViewerNotFound = 0x01,
+  ObjectNotFound = 0x01,
   InvalidParameter = 0x02,
   InvalidChannel = 0x03,
 }
 
-export type ViewerParameters = [number, number, number, number, number]
-export type ViewerParameterNames = [string, string, string, string, string]
+export type Parameters = [number, number, number, number, number]
+export type ParameterNames = [string, string, string, string, string]
 
-export type ViewerInfoFrame = {
-  type: FrameType.ViewerInfo
-  status: ViewerInfoStatus
-  viewerId: number
-  parameters: ViewerParameters
+export type ObjectInfoFrame = {
+  type: FrameType.ObjectInfo
+  status: ObjectInfoStatus
+  objectId: number
+  parameters: Parameters
 }
 
-export type ViewerMetadataFrame = {
-  type: FrameType.ViewerMetadata
-  status: ViewerInfoStatus
-  viewerId: number
+export type ObjectMetadataFrame = {
+  type: FrameType.ObjectMetadata
+  status: ObjectInfoStatus
+  objectId: number
   name: string
-  parameterNames: ViewerParameterNames
+  parameterNames: ParameterNames
 }
 
 export type MonitorChannelValue = {
-  viewerId: number
+  objectId: number
   ref: number
   measure: number
 }
@@ -64,24 +64,24 @@ export type MonitorFrame = {
 
 export type AckFrame = {
   type: FrameType.Ack
-  commandType: FrameType.SelectChannels | FrameType.SetViewer | FrameType.ResetViewer
+  commandType: FrameType.SelectChannels | FrameType.SetObject | FrameType.ResetObject
   status: AckStatus
-  viewerId: number
-  parameters: ViewerParameters
+  objectId: number
+  parameters: Parameters
 }
 
-export type ReceivedFrame = ViewerInfoFrame | ViewerMetadataFrame | MonitorFrame | AckFrame
+export type ReceivedFrame = ObjectInfoFrame | ObjectMetadataFrame | MonitorFrame | AckFrame
 
 const frameLengths = new Map<FrameType, number>([
-  [FrameType.ReadViewer, 5],
+  [FrameType.ReadObject, 5],
   [FrameType.SelectChannels, 8],
-  [FrameType.SetViewer, 25],
+  [FrameType.SetObject, 25],
   [FrameType.ReadMetadata, 5],
-  [FrameType.ResetViewer, 5],
-  [FrameType.ViewerInfo, 26],
+  [FrameType.ResetObject, 5],
+  [FrameType.ObjectInfo, 26],
   [FrameType.Monitor, 44],
   [FrameType.Ack, 27],
-  [FrameType.ViewerMetadata, 63],
+  [FrameType.ObjectMetadata, 63],
 ])
 
 export class ViewerProtocolError extends Error {
@@ -112,41 +112,41 @@ function encodeFrame(type: FrameType, payload: Uint8Array) {
   return frame
 }
 
-function validateViewerId(viewerId: number) {
-  if (!Number.isInteger(viewerId) || viewerId < 0 || viewerId >= UNUSED_VIEWER_ID) {
-    throw new ViewerProtocolError('无效 Viewer 编号')
+function validateObjectId(objectId: number) {
+  if (!Number.isInteger(objectId) || objectId < 0 || objectId >= UNUSED_OBJECT_ID) {
+    throw new ViewerProtocolError('无效监视对象编号')
   }
 }
 
-export function encodeReadViewer(viewerId: number) {
-  validateViewerId(viewerId)
-  return encodeFrame(FrameType.ReadViewer, Uint8Array.of(viewerId))
+export function encodeReadObject(objectId: number) {
+  validateObjectId(objectId)
+  return encodeFrame(FrameType.ReadObject, Uint8Array.of(objectId))
 }
 
-export function encodeReadMetadata(viewerId: number) {
-  validateViewerId(viewerId)
-  return encodeFrame(FrameType.ReadMetadata, Uint8Array.of(viewerId))
+export function encodeReadMetadata(objectId: number) {
+  validateObjectId(objectId)
+  return encodeFrame(FrameType.ReadMetadata, Uint8Array.of(objectId))
 }
 
-export function encodeResetViewer(viewerId: number) {
-  validateViewerId(viewerId)
-  return encodeFrame(FrameType.ResetViewer, Uint8Array.of(viewerId))
+export function encodeResetObject(objectId: number) {
+  validateObjectId(objectId)
+  return encodeFrame(FrameType.ResetObject, Uint8Array.of(objectId))
 }
 
-export function encodeSelectChannels(viewerIds: readonly number[]) {
-  if (viewerIds.length !== 4) throw new ViewerProtocolError('SELECT_CHANNELS 必须包含 4 个通道')
+export function encodeSelectChannels(objectIds: readonly number[]) {
+  if (objectIds.length !== 4) throw new ViewerProtocolError('SELECT_CHANNELS 必须包含 4 个通道')
   const selected = new Set<number>()
-  for (const id of viewerIds) {
-    if (id === UNUSED_VIEWER_ID) continue
-    validateViewerId(id)
-    if (selected.has(id)) throw new ViewerProtocolError('监视通道不能重复绑定同一实例')
+  for (const id of objectIds) {
+    if (id === UNUSED_OBJECT_ID) continue
+    validateObjectId(id)
+    if (selected.has(id)) throw new ViewerProtocolError('监视通道不能重复绑定同一监视对象')
     selected.add(id)
   }
-  return encodeFrame(FrameType.SelectChannels, Uint8Array.from(viewerIds))
+  return encodeFrame(FrameType.SelectChannels, Uint8Array.from(objectIds))
 }
 
-export function encodeSetViewer(viewerId: number, parameters: readonly number[]) {
-  validateViewerId(viewerId)
+export function encodeSetObject(objectId: number, parameters: readonly number[]) {
+  validateObjectId(objectId)
   if (
     parameters.length !== PARAMETER_COUNT ||
     !Array.from(parameters).every((value) => Number.isFinite(Math.fround(value)))
@@ -155,12 +155,12 @@ export function encodeSetViewer(viewerId: number, parameters: readonly number[])
   }
   const payload = new Uint8Array(21)
   const view = new DataView(payload.buffer)
-  view.setUint8(0, viewerId)
+  view.setUint8(0, objectId)
   parameters.forEach((value, index) => view.setFloat32(1 + index * 4, value, true))
-  return encodeFrame(FrameType.SetViewer, payload)
+  return encodeFrame(FrameType.SetObject, payload)
 }
 
-function decodeParameters(view: DataView, offset: number): ViewerParameters {
+function decodeParameters(view: DataView, offset: number): Parameters {
   return [
     view.getFloat32(offset, true),
     view.getFloat32(offset + 4, true),
@@ -170,7 +170,7 @@ function decodeParameters(view: DataView, offset: number): ViewerParameters {
   ]
 }
 
-function decodeMetadata(view: DataView, frame: Uint8Array): ViewerMetadataFrame {
+function decodeMetadata(view: DataView, frame: Uint8Array): ObjectMetadataFrame {
   const decoder = new TextDecoder()
   const nameBytes = frame.subarray(4, 36)
   const terminator = nameBytes.indexOf(0)
@@ -181,9 +181,9 @@ function decodeMetadata(view: DataView, frame: Uint8Array): ViewerMetadataFrame 
     return decoder.decode(bytes.subarray(0, length))
   }
   return {
-    type: FrameType.ViewerMetadata,
-    status: view.getUint8(2) as ViewerInfoStatus,
-    viewerId: view.getUint8(3),
+    type: FrameType.ObjectMetadata,
+    status: view.getUint8(2) as ObjectInfoStatus,
+    objectId: view.getUint8(3),
     name: decoder.decode(terminator === -1 ? nameBytes : nameBytes.subarray(0, terminator)),
     parameterNames: [
       parameterName(0),
@@ -200,7 +200,7 @@ function decodeMonitor(view: DataView): MonitorFrame {
   for (let index = 0; index < 4; index += 1) {
     const offset = 6 + index * 9
     channels.push({
-      viewerId: view.getUint8(offset),
+      objectId: view.getUint8(offset),
       ref: view.getFloat32(offset + 1, true),
       measure: view.getFloat32(offset + 5, true),
     })
@@ -217,14 +217,14 @@ export function decodeFrame(frame: Uint8Array): ReceivedFrame {
     throw new ViewerProtocolError('CRC 校验失败')
   }
   switch (type) {
-    case FrameType.ViewerInfo:
+    case FrameType.ObjectInfo:
       return {
         type,
-        status: view.getUint8(2) as ViewerInfoStatus,
-        viewerId: view.getUint8(3),
+        status: view.getUint8(2) as ObjectInfoStatus,
+        objectId: view.getUint8(3),
         parameters: decodeParameters(view, 4),
       }
-    case FrameType.ViewerMetadata:
+    case FrameType.ObjectMetadata:
       return decodeMetadata(view, frame)
     case FrameType.Monitor:
       return decodeMonitor(view)
@@ -233,7 +233,7 @@ export function decodeFrame(frame: Uint8Array): ReceivedFrame {
         type,
         commandType: view.getUint8(2) as AckFrame['commandType'],
         status: view.getUint8(3) as AckStatus,
-        viewerId: view.getUint8(4),
+        objectId: view.getUint8(4),
         parameters: decodeParameters(view, 5),
       }
     default:

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import DraggableDialogTitle from '@/components/DraggableDialogTitle.vue'
-import { usePidHistoryStore } from '@/stores/pidHistory'
+import { useViewerHistoryStore } from '@/stores/viewerHistory'
 import { useToastStore } from '@/stores/toast'
 
 const open = ref(false)
-const history = usePidHistoryStore()
+const history = useViewerHistoryStore()
 const toast = useToastStore()
 
 function removeRecord(name: string) {
@@ -60,11 +60,10 @@ function clearRecords() {
   <v-dialog v-model="open" max-width="960" scrollable>
     <template #activator="{ props: activatorProps }">
       <v-btn
+        v-tooltip:bottom="'参数历史记录'"
         v-bind="activatorProps"
         icon
         :aria-label="`参数历史记录，共 ${history.records.length} 条`"
-        title="参数历史记录"
-        size="small"
         variant="text"
       >
         <v-badge
@@ -97,7 +96,7 @@ function clearRecords() {
         <v-table v-if="history.records.length" density="compact">
           <thead>
             <tr>
-              <th scope="col">实例名称</th>
+              <th scope="col">监视对象名称</th>
               <th v-for="index in 5" :key="index" scope="col">参数 {{ index }}</th>
               <th scope="col">操作</th>
             </tr>
@@ -117,7 +116,7 @@ function clearRecords() {
               <td class="text-no-wrap">
                 <v-btn
                   icon="mdi-delete-outline"
-                  :aria-label="`删除实例 ${record.name || '（空名称）'} 的记录`"
+                  :aria-label="`删除监视对象 ${record.name || '（空名称）'} 的记录`"
                   title="删除记录"
                   size="small"
                   variant="text"

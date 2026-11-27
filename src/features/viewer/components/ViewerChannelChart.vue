@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type * as viewer from '@/viewer'
+
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import * as echarts from 'echarts/core'
@@ -13,10 +15,10 @@ import {
 import { LineChart } from 'echarts/charts'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
-import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
-import type { MonitorChannel, MonitorSample } from '@/stores/pid'
-import type { PidYAxisRange } from '@/stores/pidMonitorPreferences'
-import { buildSeriesData, findNearestSample, sliceChartSamples } from './pidChartSamples'
+import { UNUSED_OBJECT_ID } from '@/protocol/viewerProtocol'
+
+import type { ViewerYAxisRange } from '@/stores/viewerMonitorPreferences'
+import { buildSeriesData, findNearestSample, sliceChartSamples } from './viewerChartSamples'
 
 echarts.use([
   DataZoomComponent,
@@ -31,7 +33,7 @@ echarts.use([
 
 const props = withDefaults(
   defineProps<{
-    channels: readonly MonitorChannel[]
+    channels: readonly viewer.Channel[]
     title: string
     subtitle?: string
     combined?: boolean
@@ -39,7 +41,7 @@ const props = withDefaults(
     followRequest: number
     historyDurationMs: number
     timeWindowMs: number
-    yAxisRange?: PidYAxisRange
+    yAxisRange?: ViewerYAxisRange
   }>(),
   { subtitle: '', combined: false, paused: false, yAxisRange: undefined },
 )
@@ -49,7 +51,7 @@ const emit = defineEmits<{ 'update:paused': [paused: boolean] }>()
 const minimumTimeWindowMs = 100
 const pointsPerPixel = 2
 const viewportOverscanRatio = 2
-const channelColors = ['#5470c6', '#d05b31', '#3d9366', '#a45fa2']
+const channelColors = ['primary', 'warning', 'success', 'chart-channel-4']
 const valueKeys = ['ref', 'measure'] as const
 type ValueKey = (typeof valueKeys)[number]
 
@@ -59,7 +61,7 @@ const followingLatest = ref(true)
 const expanded = ref(false)
 const visibleDurationMs = ref(props.timeWindowMs)
 const activeChannels = computed(() =>
-  props.channels.filter(({ viewerId }) => viewerId !== UNUSED_VIEWER_ID),
+  props.channels.filter(({ objectId }) => objectId !== UNUSED_OBJECT_ID),
 )
 const active = computed(() => activeChannels.value.length > 0)
 const isDark = computed(() => theme.global.current.value.dark)
@@ -69,7 +71,7 @@ let resizeObserver: ResizeObserver | undefined
 let resizeFrame: number | undefined
 let dataZoomFrame: number | undefined
 let pendingDataZoomEvent: unknown
-const displayedSamples = new Map<number, MonitorSample[]>()
+const displayedSamples = new Map<number, viewer.Sample[]>()
 let selectedSeries: Record<string, boolean> = {}
 let historyStartTimestamp = 0
 let latestTimestamp = 0
@@ -124,11 +126,12 @@ function seriesName(channelId: number, key: ValueKey) {
 }
 
 function seriesColor(channelId: number, key: ValueKey) {
+  const colors = theme.global.current.value.colors
   return props.combined
-    ? (channelColors[channelId] ?? '#5470c6')
+    ? colors[channelColors[channelId] ?? 'primary']
     : key === 'ref'
-      ? '#5470c6'
-      : '#91cc75'
+      ? colors.primary
+      : colors.success
 }
 
 function formatTooltip(params: unknown) {
@@ -191,18 +194,35 @@ function getSeriesOption() {
 }
 
 function getChartOption(): EChartsCoreOption {
-  const textColor = isDark.value ? '#bdbdbd' : '#616161'
-  const axisColor = isDark.value ? '#616161' : '#bdbdbd'
-  const splitLineColor = isDark.value ? '#424242' : '#eeeeee'
+  const colors = theme.global.current.value.colors
+  const fontFamily = chartElement.value
+    ? getComputedStyle(chartElement.value).fontFamily
+    : undefined
+  const textColor = colors['on-surface']
+  const axisColor = colors.secondary
+  const splitLineColor = colors['chart-grid']
   const axisMinimum = historyStartTimestamp
   const axisMaximum = Math.max(latestTimestamp, viewEndTimestamp, axisMinimum + 1)
 
   return {
     animation: false,
+    textStyle: { color: textColor, fontFamily },
     tooltip: {
       show: active.value,
       trigger: 'axis',
-      axisPointer: { type: 'cross', snap: true },
+      backgroundColor: colors.surface,
+      borderColor: splitLineColor,
+      textStyle: { color: textColor, fontFamily },
+      axisPointer: {
+        type: 'cross',
+        snap: true,
+        lineStyle: { color: axisColor },
+        crossStyle: { color: axisColor },
+        label: {
+          backgroundColor: colors['surface-variant'],
+          color: colors['on-surface-variant'],
+        },
+      },
       formatter: formatTooltip,
       confine: true,
     },
@@ -215,6 +235,9 @@ function getChartOption(): EChartsCoreOption {
       data: activeChannels.value.flatMap(({ id }) => valueKeys.map((key) => seriesName(id, key))),
       textStyle: { color: textColor },
       pageTextStyle: { color: textColor },
+      pageIconColor: axisColor,
+      pageIconInactiveColor: splitLineColor,
+      inactiveColor: axisColor,
     },
 
     grid: { left: 52, right: 20, top: 40, bottom: 48 },
@@ -238,6 +261,7 @@ function getChartOption(): EChartsCoreOption {
     xAxis: {
       type: 'value',
       name: 'Timestamp (ms)',
+      nameTextStyle: { color: textColor },
       nameLocation: 'middle',
       nameGap: 30,
       min: active.value ? axisMinimum : 0,
@@ -271,9 +295,10 @@ function getChartOption(): EChartsCoreOption {
             left: 'center',
             top: 'middle',
             style: {
-              text: props.combined ? '四个通道均未绑定 Viewer 实例' : '未绑定 Viewer 实例',
+              text: props.combined ? '四个通道均未绑定监视对象' : '未绑定监视对象',
               fill: textColor,
               fontSize: 14,
+              fontFamily,
             },
           },
         ],
@@ -392,7 +417,7 @@ watch(
   () => props.channels,
   (channels, previous) => {
     const bindingChanged = channels.some(
-      (channel, index) => channel.viewerId !== previous[index]?.viewerId,
+      (channel, index) => channel.objectId !== previous[index]?.objectId,
     )
     if (bindingChanged && !props.combined) {
       followLatest()
@@ -428,6 +453,8 @@ watch([isDark, () => props.yAxisRange], renderChart)
 onMounted(async () => {
   await nextTick()
   if (!chartElement.value) return
+  // 在线字体加载后刷新 Canvas，初始化时直接使用可用的回退字体。
+  document.fonts.addEventListener('loadingdone', renderChart)
 
   chart = echarts.init(chartElement.value, undefined, {
     renderer: 'canvas',
@@ -449,6 +476,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  document.fonts.removeEventListener('loadingdone', renderChart)
   resizeObserver?.disconnect()
   window.removeEventListener('keydown', handleKeydown)
   if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame)
@@ -514,7 +542,7 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 2399;
   inset: 0;
-  background: rgb(0 0 0 / 55%);
+  background: rgba(var(--v-theme-scrim), 0.55);
 }
 
 .channel-chart--expanded {

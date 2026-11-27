@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import DraggableDialogTitle from '@/components/DraggableDialogTitle.vue'
 import { computed, ref, watch } from 'vue'
-import { usePidStore } from '@/stores/pid'
-import { usePidHistoryStore } from '@/stores/pidHistory'
+import { useViewerStore } from '@/stores/viewer'
+import { useViewerHistoryStore } from '@/stores/viewerHistory'
 import { useToastStore } from '@/stores/toast'
 
-const props = defineProps<{ modelValue: boolean; viewerId?: number }>()
+const props = defineProps<{ modelValue: boolean; objectId?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
-const pidStore = usePidStore()
-const history = usePidHistoryStore()
-const instance = computed(() => pidStore.getInstance(props.viewerId ?? -1))
+const viewerStore = useViewerStore()
+const history = useViewerHistoryStore()
+const object = computed(() => viewerStore.getObject(props.objectId ?? -1))
 const fields = [0, 1, 2, 3, 4] as const
 const draft = ref(['', '', '', '', ''])
 const saving = ref(false)
@@ -34,20 +34,20 @@ function closeDialog(value: boolean) {
 }
 
 async function refreshParameters(notify = false) {
-  const viewerId = props.viewerId
-  if (viewerId === undefined || processing.value) return
-  const label = `「${instance.value?.name || '空名称'}」`
+  const objectId = props.objectId
+  if (objectId === undefined || processing.value) return
+  const label = `「${object.value?.name || '空名称'}」`
   loading.value = true
   parametersLoaded.value = false
   draft.value = ['', '', '', '', '']
   try {
-    const response = await pidStore.refreshViewerParameters(viewerId)
-    if (!props.modelValue || props.viewerId !== viewerId) return
+    const response = await viewerStore.refreshObjectParameters(objectId)
+    if (!props.modelValue || props.objectId !== objectId) return
     draft.value = response.parameters.map(String)
     parametersLoaded.value = true
     if (notify) toast.show(`已读取 ${label} 的参数`, 'success')
   } catch (error) {
-    if (props.modelValue && props.viewerId === viewerId) {
+    if (props.modelValue && props.objectId === objectId) {
       toast.show(
         `读取 ${label} 参数失败：${error instanceof Error ? error.message : String(error)}`,
         'error',
@@ -55,24 +55,24 @@ async function refreshParameters(notify = false) {
     }
   } finally {
     loading.value = false
-    if (props.modelValue && props.viewerId !== viewerId) void refreshParameters()
+    if (props.modelValue && props.objectId !== objectId) void refreshParameters()
   }
 }
 
 async function saveParameters() {
-  const current = instance.value
+  const current = object.value
   if (
     !current ||
     !valid.value ||
     !parametersLoaded.value ||
     processing.value ||
-    pidStore.requestPending
+    viewerStore.requestPending
   )
     return
   saving.value = true
   const label = `「${current.name || '空名称'}」`
   try {
-    const response = await pidStore.setViewer(current.id, draft.value.map(Number))
+    const response = await viewerStore.setObject(current.id, draft.value.map(Number))
     history.record(current.name, current.parameterNames, response.parameters)
     draft.value = response.parameters.map(String)
     toast.show(`${label} 的参数已生效`, 'success')
@@ -87,20 +87,20 @@ async function saveParameters() {
   }
 }
 
-async function resetInstance() {
-  const current = instance.value
-  if (!current || processing.value || pidStore.requestPending) return
+async function resetObject() {
+  const current = object.value
+  if (!current || processing.value || viewerStore.requestPending) return
   resetting.value = true
   const label = `「${current.name || '空名称'}」`
   try {
-    const response = await pidStore.resetViewer(current.id)
+    const response = await viewerStore.resetObject(current.id)
     draft.value = response.parameters.map(String)
     parametersLoaded.value = true
     toast.show(`${label} 的运行状态已重置`, 'success')
   } catch (error) {
     toast.show(
       `${label}：${error instanceof Error ? error.message : String(error)}`,
-      instance.value?.resetState === 'unknown' ? 'warning' : 'error',
+      object.value?.resetState === 'unknown' ? 'warning' : 'error',
     )
   } finally {
     resetting.value = false
@@ -108,7 +108,7 @@ async function resetInstance() {
 }
 
 watch(
-  () => [props.modelValue, props.viewerId] as const,
+  () => [props.modelValue, props.objectId] as const,
   ([open]) => {
     if (open) void refreshParameters()
   },
@@ -135,7 +135,7 @@ watch(
           size="small"
           variant="text"
           :loading="loading"
-          :disabled="processing || !pidStore.connected || pidStore.requestPending"
+          :disabled="processing || !viewerStore.connected || viewerStore.requestPending"
           @click="refreshParameters(true)"
         />
         <v-btn
@@ -151,29 +151,29 @@ watch(
       <v-progress-linear v-if="loading" color="primary" indeterminate />
       <v-card-text>
         <div class="text-body-1 mb-4 text-break">
-          {{ instance?.name || `Viewer ${viewerId}` }} · Viewer ID：{{ viewerId }}
+          {{ object?.name || `监视对象 ${objectId}` }} · 监视对象 ID：{{ objectId }}
         </div>
-        <v-alert v-if="!pidStore.connected" class="mb-4" type="warning" variant="tonal"
+        <v-alert v-if="!viewerStore.connected" class="mb-4" type="warning" variant="tonal"
           >串口已断开</v-alert
         >
         <v-alert
-          v-if="instance?.resetState === 'unknown'"
+          v-if="object?.resetState === 'unknown'"
           class="mb-4"
           type="warning"
           variant="tonal"
         >
-          重置执行结果未知。再次重置会重新执行该实例的重置操作。
+          重置执行结果未知。再次重置会重新执行该监视对象的重置操作。
         </v-alert>
         <v-form id="viewer-parameters-form" @submit.prevent="saveParameters">
           <v-text-field
             v-for="index in fields"
             :key="index"
             v-model="draft[index]"
-            :label="instance?.parameterNames[index] || `参数 ${index + 1}`"
+            :label="object?.parameterNames[index] || `参数 ${index + 1}`"
             type="number"
             step="any"
             :rules="parameterRules"
-            :disabled="processing || !parametersLoaded || !pidStore.connected || !instance"
+            :disabled="processing || !parametersLoaded || !viewerStore.connected || !object"
           />
           <div class="text-body-2 text-medium-emphasis mt-2">参数仅在 RAM 中生效。</div>
         </v-form>
@@ -182,9 +182,9 @@ watch(
         <v-btn
           prepend-icon="mdi-restart"
           :loading="resetting"
-          :disabled="processing || !instance || !pidStore.connected || pidStore.requestPending"
-          @click="resetInstance"
-          >{{ instance?.resetState === 'unknown' ? '再次重置' : '重置运行状态' }}</v-btn
+          :disabled="processing || !object || !viewerStore.connected || viewerStore.requestPending"
+          @click="resetObject"
+          >{{ object?.resetState === 'unknown' ? '再次重置' : '重置运行状态' }}</v-btn
         >
         <v-spacer />
         <v-btn
@@ -198,9 +198,9 @@ watch(
             processing ||
             !parametersLoaded ||
             !valid ||
-            !instance ||
-            !pidStore.connected ||
-            pidStore.requestPending
+            !object ||
+            !viewerStore.connected ||
+            viewerStore.requestPending
           "
           >应用参数</v-btn
         >

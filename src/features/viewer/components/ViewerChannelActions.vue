@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { UNUSED_VIEWER_ID } from '@/protocol/pidProtocol'
+import { UNUSED_OBJECT_ID } from '@/protocol/viewerProtocol'
 
 defineProps<{
   channelId: number
-  viewerId: number
+  objectId: number
   enabled: boolean
 }>()
 
 const emit = defineEmits<{
-  tunePid: [viewerId: number]
+  tuneObject: [objectId: number]
 }>()
 </script>
 
@@ -17,9 +17,9 @@ const emit = defineEmits<{
     icon="mdi-tune"
     :aria-label="`调节通道 ${channelId} 的参数`"
     title="调节参数"
-    :disabled="!enabled || viewerId === UNUSED_VIEWER_ID"
+    :disabled="!enabled || objectId === UNUSED_OBJECT_ID"
     size="small"
     variant="text"
-    @click="emit('tunePid', viewerId)"
+    @click="emit('tuneObject', objectId)"
   />
 </template>

@@ -40,7 +40,7 @@ function normalizeRecord(value: unknown): ParameterHistoryRecord | undefined {
   }
 }
 
-export const usePidHistoryStore = defineStore('pidHistory', () => {
+export const useViewerHistoryStore = defineStore('pidHistory', () => {
   const records = ref<ParameterHistoryRecord[]>([])
   const errorMessage = ref('')
   try {

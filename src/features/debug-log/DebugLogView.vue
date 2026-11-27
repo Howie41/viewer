@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
-import LogColumnResizeHandle from '@/components/debug-log/LogColumnResizeHandle.vue'
-import LogExportDialog from '@/components/debug-log/LogExportDialog.vue'
-import LogSearchDialog from '@/components/debug-log/LogSearchDialog.vue'
-import type { FormattedLogRow } from '@/services/logCsvExport'
+import LogColumnResizeHandle from '@/features/debug-log/components/LogColumnResizeHandle.vue'
+import DebugLogToolbar from '@/features/debug-log/components/DebugLogToolbar.vue'
+import type { FormattedLogRow } from '@/features/debug-log/services/logCsvExport'
 import { useDebugLogStore } from '@/stores/debugLog'
 import { useToastStore } from '@/stores/toast'
 
@@ -75,7 +74,6 @@ const minimumWidth = computed(() =>
 )
 const rowHeight = 36
 const following = ref(true)
-const followLabel = computed(() => (following.value ? '解锁日志滚动' : '锁定到最新日志'))
 const scroller = useTemplateRef('scroller')
 let followFrame: number | undefined
 
@@ -138,35 +136,22 @@ watch(
 </script>
 
 <template>
-  <v-container fluid class="log-panel d-flex flex-column pa-3">
-    <div class="log-toolbar d-flex align-center ga-3 py-2">
-      <LogSearchDialog v-model:search="search" :column-count="columnCount" />
-      <v-btn
-        :icon="following ? 'mdi-lock' : 'mdi-lock-open-outline'"
-        :aria-label="followLabel"
-        :title="followLabel"
-        size="small"
-        variant="text"
-        @click="toggleFollowing"
-      />
-      <LogExportDialog
+  <Teleport to="#workspace-tools">
+    <div v-show="active">
+      <DebugLogToolbar
+        v-model:search="search"
+        :column-count="columnCount"
+        :following="following"
         :rows="visibleRows"
         :cached-rows="log.rows"
-        :filtered="Boolean(search.query)"
+        @toggle-following="toggleFollowing"
+        @clear="clearLogs"
       />
-      <span v-if="search.query" class="text-caption text-medium-emphasis">
-        {{ visibleRows.length }} 条匹配
-      </span>
-      <v-spacer />
-      <v-btn
-        icon="mdi-delete-sweep-outline"
-        aria-label="清除日志"
-        title="清除日志"
-        size="small"
-        variant="text"
-        :disabled="!log.rows.length"
-        @click="clearLogs"
-      />
+    </div>
+  </Teleport>
+  <v-container fluid class="log-panel d-flex flex-column pa-3">
+    <div v-if="search.query" class="text-caption text-medium-emphasis pb-2">
+      {{ visibleRows.length }} 条匹配
     </div>
     <v-divider />
     <div
@@ -233,10 +218,6 @@ watch(
   background: rgb(var(--v-theme-surface));
 }
 
-.log-toolbar {
-  min-height: 52px;
-}
-
 .log-scroll {
   min-height: 0;
   overflow-anchor: none;
@@ -263,7 +244,7 @@ watch(
 }
 
 .log-entry {
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: inherit;
 }
 
 .log-row > span {

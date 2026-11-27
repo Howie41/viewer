@@ -1,23 +1,19 @@
-export type PidTestSample = {
-  timestamp: number
-  ref: number
-  measure: number
-}
+import type * as viewer from '@/viewer'
 
-export type PidTestDataSourceOptions = {
-  onSample: (sample: PidTestSample) => void
+export type ViewerTestDataSourceOptions = {
+  onSample: (sample: viewer.Sample) => void
 }
 
 const sampleIntervalMs = 10
 const stepIntervalMs = 2500
 
-export class PidTestDataSource {
+export class ViewerTestDataSource {
   private timer: number | undefined
   private startedAt = 0
   private previousTick = 0
   private measure = 0
 
-  constructor(private readonly options: PidTestDataSourceOptions) {}
+  constructor(private readonly options: ViewerTestDataSourceOptions) {}
 
   start() {
     if (this.timer !== undefined) return

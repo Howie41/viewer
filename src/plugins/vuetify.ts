@@ -15,6 +15,7 @@ export default createVuetify({
   },
   defaults: {
     VTabs: { color: 'primary' },
+    VTooltip: { location: 'bottom', openDelay: 0, closeDelay: 0, transition: 'fade-transition' },
   },
   theme: {
     defaultTheme: savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system',
