@@ -91,15 +91,8 @@ export const useViewerHistoryStore = defineStore('pidHistory', () => {
   }
 
   function clear() {
-    const cleared = records.value
-    if (!cleared.length) return
+    if (!records.value.length) return
     persist([])
-    return () => {
-      const currentNames = new Set(records.value.map((item) => item.name))
-      const restorable = cleared.filter((item) => !currentNames.has(item.name))
-      if (restorable.length) persist([...records.value, ...restorable])
-      return restorable.length
-    }
   }
 
   return { records, errorMessage, record, remove, clear }

@@ -5,6 +5,7 @@ import { useViewerHistoryStore } from '@/stores/viewerHistory'
 import { useToastStore } from '@/stores/toast'
 
 const open = ref(false)
+const clearDialogOpen = ref(false)
 const history = useViewerHistoryStore()
 const toast = useToastStore()
 
@@ -32,26 +33,13 @@ function removeRecord(name: string) {
 }
 
 function clearRecords() {
+  clearDialogOpen.value = false
   const count = history.records.length
-  const undo = history.clear()
-  if (!undo) return
+  if (!count) return
+  history.clear()
   toast.show(
-    history.errorMessage || `已清空 ${count} 条 参数历史记录`,
+    history.errorMessage || `已清空 ${count} 条参数历史记录`,
     history.errorMessage ? 'warning' : 'success',
-    {
-      label: '撤销',
-      run: () => {
-        const restored = undo()
-        if (!restored) {
-          toast.show('原记录已有同名新记录，已保留当前记录')
-          return
-        }
-        toast.show(
-          history.errorMessage || `已恢复 ${restored} 条 参数历史记录`,
-          history.errorMessage ? 'warning' : 'success',
-        )
-      },
-    },
   )
 }
 </script>
@@ -67,6 +55,7 @@ function clearRecords() {
         variant="text"
       >
         <v-badge
+          :model-value="history.records.length > 0"
           :content="history.records.length"
           :label="`已保存 ${history.records.length} 条参数历史记录`"
           color="primary"
@@ -133,11 +122,31 @@ function clearRecords() {
           color="error"
           variant="text"
           :disabled="!history.records.length"
-          @click="clearRecords"
+          @click="clearDialogOpen = true"
         >
           清空历史
         </v-btn>
       </v-card-actions>
+      <v-dialog v-model="clearDialogOpen" max-width="400">
+        <v-card>
+          <DraggableDialogTitle>清空历史</DraggableDialogTitle>
+          <v-card-text
+            >确定清空全部
+            {{ history.records.length }} 条参数历史记录吗？此操作无法撤销。</v-card-text
+          >
+          <v-card-actions>
+            <v-spacer />
+            <v-btn variant="text" @click="clearDialogOpen = false">取消</v-btn>
+            <v-btn
+              color="error"
+              variant="flat"
+              :disabled="!history.records.length"
+              @click="clearRecords"
+              >确认清空</v-btn
+            >
+          </v-card-actions>
+        </v-card>
+      </v-dialog>
     </v-card>
   </v-dialog>
 </template>
