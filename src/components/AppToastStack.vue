@@ -7,7 +7,7 @@ const toasts = useToastStore()
 const { mainStyles } = useLayout()
 const { height: viewportHeight } = useDisplay()
 const duration = 5000
-const toastHeight = 48
+const toastMinHeight = 48
 const toastGap = 6
 const edgeInset = 12
 const timers = new Map<number, number>()
@@ -24,7 +24,7 @@ watchEffect(() => {
   const available = viewportHeight.value - toolbarHeight - bottomHeight - 2 * edgeInset
   toasts.capacity = Math.min(
     7,
-    Math.max(0, Math.floor((available + toastGap) / (toastHeight + toastGap))),
+    Math.max(0, Math.floor((available + toastGap) / (toastMinHeight + toastGap))),
   )
 })
 
@@ -65,7 +65,7 @@ function pinLeavingToast(element: Element) {
   <TransitionGroup
     tag="div"
     name="toast"
-    class="toast-stack position-fixed pointer-events-none d-flex flex-column"
+    class="toast-stack position-fixed d-flex flex-column"
     aria-label="操作通知"
     :style="[
       mainStyles,
@@ -83,7 +83,7 @@ function pinLeavingToast(element: Element) {
         :timeout="-1"
         :transition="false"
         :min-width="0"
-        :height="toastHeight"
+        :min-height="toastMinHeight"
         :content-props="{ class: 'position-relative w-100 ma-0 border' }"
         attach
         color="surface"
@@ -132,6 +132,11 @@ function pinLeavingToast(element: Element) {
   z-index: 10000;
   inset: auto var(--toast-inset) calc(var(--v-layout-bottom, 0px) + var(--toast-inset)) auto;
   width: min(380px, calc(100% - 2 * var(--toast-inset)));
+  max-height: calc(
+    100dvh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px) - 2 * var(--toast-inset)
+  );
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .toast-stack :deep(.v-snackbar__content) {
@@ -146,10 +151,8 @@ function pinLeavingToast(element: Element) {
 .toast-message {
   font-size: 0.8125rem;
   line-height: 18px;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  min-width: 0;
+  white-space: pre-wrap;
 }
 
 .toast-countdown {
