@@ -52,9 +52,6 @@ onBeforeUnmount(() => {
 
 <template>
   <v-app-bar color="surface-variant">
-    <v-chip class="mx-2 d-none d-sm-inline-flex" size="small" variant="outlined">
-      {{ viewerStore.testMode ? '测试模式' : statusLabels[viewerStore.connectionStatus] }}
-    </v-chip>
     <v-btn
       v-tooltip:bottom="viewerStore.connected ? '断开串口' : '连接串口'"
       :disabled="viewerStore.connectionStatus === 'unsupported'"
@@ -64,7 +61,9 @@ onBeforeUnmount(() => {
       variant="text"
       @click="toggleConnection"
     >
-      <span class="d-none d-sm-inline">{{ viewerStore.connected ? '断开' : '连接串口' }}</span>
+      <span class="d-none d-sm-inline">{{
+        viewerStore.testMode ? '测试模式' : statusLabels[viewerStore.connectionStatus]
+      }}</span>
     </v-btn>
     <v-btn
       v-tooltip:bottom="'设置'"
