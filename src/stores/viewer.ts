@@ -35,7 +35,7 @@ type FrameWaiter = {
 
 export const minimumHistoryDurationMs = 1000
 export const maximumHistoryDurationMs = 60 * 60_000
-export const defaultHistoryDurationMs = 10 * 60_000
+export const defaultHistoryDurationMs = 15_000 * 60
 const historyDurationStorageKey = 'pid-viewer.history-duration-ms'
 const historyTrimMarginMs = 5000
 const monitorFlushIntervalMs = 50
@@ -64,7 +64,9 @@ function asError(error: unknown) {
 
 function loadHistoryDuration() {
   if (typeof localStorage === 'undefined') return defaultHistoryDurationMs
-  const value = Number(localStorage.getItem(historyDurationStorageKey))
+  const stored = localStorage.getItem(historyDurationStorageKey)
+  if (stored === null) return defaultHistoryDurationMs
+  const value = Number(stored)
   return Number.isFinite(value)
     ? Math.min(maximumHistoryDurationMs, Math.max(minimumHistoryDurationMs, Math.round(value)))
     : defaultHistoryDurationMs

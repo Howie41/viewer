@@ -26,7 +26,7 @@ const allPaused = computed(
     channels.value.every(({ channel, paused }) => channel.objectId === UNUSED_OBJECT_ID || paused),
 )
 const canConfigureObject = computed(() => viewerStore.connected && !viewerStore.requestPending)
-const timeWindowMs = computed(() => Math.min(30_000, viewerStore.historyDurationMs))
+const timeWindowMs = computed(() => Math.min(10_000, viewerStore.historyDurationMs))
 const objectDialogOpen = ref(false)
 const parametersDialogOpen = ref(false)
 const selectedObjectId = ref<number>()

@@ -31,25 +31,25 @@ const monitorLayoutOptions = [
   { title: '混合视图', value: 'combined' },
 ] as const
 const monitorLayout = ref<ViewerMonitorLayout>(monitorPreferences.layout)
-const historyDurationSeconds = ref(viewerStore.historyDurationMs / 1000)
+const historyDurationTicks = ref(viewerStore.historyDurationMs)
 const testModeEnabled = ref(viewerStore.testMode)
 const errorMessage = ref('')
 
-const minimumHistorySeconds = minimumHistoryDurationMs / 1000
-const maximumHistorySeconds = maximumHistoryDurationMs / 1000
+const minimumHistoryTicks = minimumHistoryDurationMs
+const maximumHistoryTicks = maximumHistoryDurationMs
 
 function closeDialog() {
   emit('update:modelValue', false)
 }
 
 function saveSettings() {
-  const duration = Number(historyDurationSeconds.value)
-  if (!Number.isFinite(duration) || duration < minimumHistorySeconds) {
-    errorMessage.value = `历史时长不能小于 ${minimumHistorySeconds} 秒`
+  const duration = Number(historyDurationTicks.value)
+  if (!Number.isFinite(duration) || duration < minimumHistoryTicks) {
+    errorMessage.value = `历史时长不能小于 ${minimumHistoryTicks} tick`
     return
   }
-  if (duration > maximumHistorySeconds) {
-    errorMessage.value = `历史时长不能超过 ${maximumHistorySeconds / 60} 分钟`
+  if (duration > maximumHistoryTicks) {
+    errorMessage.value = `历史时长不能超过 ${maximumHistoryTicks} tick`
     return
   }
 
@@ -57,7 +57,7 @@ function saveSettings() {
     toast.show('连接或读取串口期间不能启用测试模式', 'warning')
     return
   }
-  viewerStore.setHistoryDurationMs(duration * 1000)
+  viewerStore.setHistoryDurationMs(duration)
   monitorPreferences.setLayout(monitorLayout.value)
   theme.change(themePreference.value)
   localStorage.setItem(themePreferenceStorageKey, themePreference.value)
@@ -71,7 +71,7 @@ watch(
     if (!open) return
     const activeTheme = theme.global.current.value.dark ? 'dark' : 'light'
     themePreference.value = theme.isSystem.value ? 'system' : activeTheme
-    historyDurationSeconds.value = viewerStore.historyDurationMs / 1000
+    historyDurationTicks.value = viewerStore.historyDurationMs
     monitorLayout.value = monitorPreferences.layout
     testModeEnabled.value = viewerStore.testMode
     errorMessage.value = ''
@@ -123,14 +123,14 @@ watch(
           hide-details
         />
         <v-text-field
-          v-model.number="historyDurationSeconds"
+          v-model.number="historyDurationTicks"
           label="图表历史保留时长"
           type="number"
-          suffix="秒"
-          :min="minimumHistorySeconds"
-          :max="maximumHistorySeconds"
+          suffix="tick"
+          :min="minimumHistoryTicks"
+          :max="maximumHistoryTicks"
           :step="1"
-          hint="超出时长的数据会被自动丢弃；允许设置 1 秒至 60 分钟。"
+          :hint="`超出范围的数据会被自动丢弃；允许设置 ${minimumHistoryTicks.toLocaleString()} 至 ${maximumHistoryTicks.toLocaleString()} tick。`"
           persistent-hint
         />
 
