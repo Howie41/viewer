@@ -38,12 +38,11 @@ function reset() {
   <v-dialog v-model="open" max-width="440">
     <template #activator="{ props: activatorProps }">
       <v-btn
+        v-tooltip:bottom="search.query ? '搜索日志（筛选已启用）' : '搜索日志'"
         v-bind="activatorProps"
         icon="mdi-magnify"
         :color="search.query ? 'primary' : undefined"
         :aria-label="search.query ? '搜索日志，筛选已启用' : '搜索日志'"
-        :title="search.query ? '搜索日志（筛选已启用）' : '搜索日志'"
-        size="small"
         variant="text"
       />
     </template>

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import DraggableDialogTitle from '@/components/DraggableDialogTitle.vue'
-import { downloadLogCsv } from '@/services/logCsvExport'
-import type { FormattedLogRow } from '@/services/logCsvExport'
+import { downloadLogCsv } from '@/features/debug-log/services/logCsvExport'
+import type { FormattedLogRow } from '@/features/debug-log/services/logCsvExport'
 import { useToastStore } from '@/stores/toast'
 
 const props = defineProps<{
@@ -70,11 +70,10 @@ function exportLogs() {
   <v-dialog v-model="open" max-width="480" scrollable>
     <template #activator="{ props: activatorProps }">
       <v-btn
+        v-tooltip:bottom="'导出日志'"
         v-bind="activatorProps"
         icon="mdi-download-outline"
         aria-label="导出日志"
-        title="导出日志"
-        size="small"
         variant="text"
       />
     </template>

@@ -1,5 +1,5 @@
-import { PidFrameParser } from '@/protocol/pidProtocol'
-import type { ReceivedFrame } from '@/protocol/pidProtocol'
+import { ViewerFrameParser } from '@/protocol/viewerProtocol'
+import type { ReceivedFrame } from '@/protocol/viewerProtocol'
 
 type SerialOptions = {
   baudRate: number
@@ -24,7 +24,7 @@ type SerialNavigator = Navigator & {
   serial?: WebSerialApi
 }
 
-export type PidSerialTransportOptions = {
+export type ViewerSerialTransportOptions = {
   onFrame: (frame: ReceivedFrame) => void
   onLogs: (lines: readonly string[]) => void
   onError: (error: Error) => void
@@ -35,16 +35,17 @@ function asError(error: unknown) {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-export class PidSerialTransport {
-  private readonly parser = new PidFrameParser()
+export class ViewerSerialTransport {
+  private readonly parser = new ViewerFrameParser()
   private port: WebSerialPort | undefined
   private reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   private writer: WritableStreamDefaultWriter<Uint8Array> | undefined
   private readTask: Promise<void> | undefined
   private closing = false
+  private connectionGeneration = 0
   private writeQueue = Promise.resolve()
 
-  constructor(private readonly options: PidSerialTransportOptions) {}
+  constructor(private readonly options: ViewerSerialTransportOptions) {}
 
   static isSupported() {
     return 'serial' in navigator
@@ -55,9 +56,11 @@ export class PidSerialTransport {
     if (!serial) throw new Error('当前浏览器不支持 Web Serial API')
     if (this.port) return
 
+    const generation = ++this.connectionGeneration
     this.closing = false
     this.parser.reset()
     const port = await serial.requestPort()
+    if (generation !== this.connectionGeneration) throw new Error('串口连接已取消')
     await port.open({
       baudRate: 115200,
       dataBits: 8,
@@ -65,6 +68,11 @@ export class PidSerialTransport {
       parity: 'none',
       flowControl: 'none',
     })
+
+    if (generation !== this.connectionGeneration) {
+      await port.close()
+      throw new Error('串口连接已取消')
+    }
 
     if (!port.readable || !port.writable) {
       await port.close()
@@ -86,9 +94,9 @@ export class PidSerialTransport {
   }
 
   async disconnect() {
-    if (!this.port) return
-
+    ++this.connectionGeneration
     this.closing = true
+    if (!this.port) return
     try {
       await this.reader?.cancel()
     } catch {
@@ -113,7 +121,7 @@ export class PidSerialTransport {
         try {
           while (!this.closing) {
             const { value, done } = await reader.read()
-            if (done) break
+            if (done) return
             if (!value) continue
             const lines: string[] = []
             const frames = this.parser.push(value, (line) => lines.push(line))

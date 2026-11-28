@@ -24,9 +24,8 @@ const router = createRouter({
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
 })
 
-router.afterEach((to) => {
-  const title = to.meta.title as string | undefined
-  document.title = title ? `${title} · PID Viewer` : 'PID Viewer'
+router.afterEach(() => {
+  document.title = 'Viewer'
 })
 
 export default router

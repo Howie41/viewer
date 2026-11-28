@@ -1,6 +1,6 @@
-import type { MonitorSample } from '@/stores/pid'
+import type * as viewer from '@/viewer'
 
-function findWindowStart(samples: readonly MonitorSample[], minimumTimestamp: number) {
+function findWindowStart(samples: readonly viewer.Sample[], minimumTimestamp: number) {
   let low = 0
   let high = samples.length
   while (low < high) {
@@ -12,7 +12,7 @@ function findWindowStart(samples: readonly MonitorSample[], minimumTimestamp: nu
   return low
 }
 
-function findWindowEnd(samples: readonly MonitorSample[], maximumTimestamp: number) {
+function findWindowEnd(samples: readonly viewer.Sample[], maximumTimestamp: number) {
   let low = 0
   let high = samples.length
   while (low < high) {
@@ -24,7 +24,7 @@ function findWindowEnd(samples: readonly MonitorSample[], maximumTimestamp: numb
   return low
 }
 
-export function sliceChartSamples(samples: readonly MonitorSample[], start: number, end: number) {
+export function sliceChartSamples(samples: readonly viewer.Sample[], start: number, end: number) {
   return samples.slice(
     Math.max(0, findWindowStart(samples, start) - 1),
     Math.min(samples.length, findWindowEnd(samples, end) + 1),
@@ -32,7 +32,7 @@ export function sliceChartSamples(samples: readonly MonitorSample[], start: numb
 }
 
 export function buildSeriesData(
-  samples: readonly MonitorSample[],
+  samples: readonly viewer.Sample[],
   valueKey: 'ref' | 'measure',
   maxPoints: number,
 ) {
@@ -71,7 +71,7 @@ export function buildSeriesData(
   return data
 }
 
-export function findNearestSample(samples: readonly MonitorSample[], timestamp: number) {
+export function findNearestSample(samples: readonly viewer.Sample[], timestamp: number) {
   if (samples.length === 0) return undefined
   const index = findWindowStart(samples, timestamp)
   const before = samples[Math.max(0, index - 1)]

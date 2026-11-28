@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef, watch, watchEffect } from 'vue'
+import { onBeforeUnmount, watch, watchEffect } from 'vue'
 import { useDisplay, useLayout } from 'vuetify'
 import { useToastStore } from '@/stores/toast'
 
@@ -7,53 +7,10 @@ const toasts = useToastStore()
 const { mainStyles } = useLayout()
 const { height: viewportHeight } = useDisplay()
 const duration = 5000
-const toastHeight = 72
-const toastGap = 8
+const toastMinHeight = 48
+const toastGap = 6
 const edgeInset = 12
 const timers = new Map<number, number>()
-const stack = useTemplateRef('stack')
-let pointer: { x: number; y: number } | undefined
-let pointerFrame: number | undefined
-
-function updatePointerOverlap() {
-  pointerFrame = undefined
-  const root = stack.value?.$el as HTMLElement | undefined
-  root?.querySelectorAll<HTMLElement>('.v-snackbar__wrapper').forEach((element) => {
-    const rect = element.getBoundingClientRect()
-    const overlaps = Boolean(
-      pointer &&
-      pointer.x >= rect.left &&
-      pointer.x <= rect.right &&
-      pointer.y >= rect.top &&
-      pointer.y <= rect.bottom,
-    )
-    element.classList.toggle('toast-pointer-over', overlaps)
-  })
-}
-
-function schedulePointerOverlap() {
-  if (pointerFrame === undefined) pointerFrame = requestAnimationFrame(updatePointerOverlap)
-}
-
-function onPointerMove(event: PointerEvent) {
-  if (event.pointerType === 'touch') return
-  pointer = { x: event.clientX, y: event.clientY }
-  schedulePointerOverlap()
-}
-
-function clearPointer() {
-  pointer = undefined
-  schedulePointerOverlap()
-}
-
-onMounted(() => {
-  window.addEventListener('pointermove', onPointerMove, { passive: true })
-  document.documentElement.addEventListener('pointerleave', clearPointer)
-  window.addEventListener('blur', clearPointer)
-  window.addEventListener('resize', schedulePointerOverlap)
-})
-
-watch(() => toasts.visible, schedulePointerOverlap, { flush: 'post' })
 const icons = {
   info: 'mdi-information-outline',
   success: 'mdi-check-circle-outline',
@@ -63,10 +20,11 @@ const icons = {
 
 watchEffect(() => {
   const toolbarHeight = Number.parseFloat(String(mainStyles.value['--v-layout-top'])) || 0
-  const available = viewportHeight.value - toolbarHeight - 2 * edgeInset
+  const bottomHeight = Number.parseFloat(String(mainStyles.value['--v-layout-bottom'])) || 0
+  const available = viewportHeight.value - toolbarHeight - bottomHeight - 2 * edgeInset
   toasts.capacity = Math.min(
     7,
-    Math.max(0, Math.floor((available + toastGap) / (toastHeight + toastGap))),
+    Math.max(0, Math.floor((available + toastGap) / (toastMinHeight + toastGap))),
   )
 })
 
@@ -93,24 +51,21 @@ watch(
 
 onBeforeUnmount(() => {
   for (const timer of timers.values()) window.clearTimeout(timer)
-  window.removeEventListener('pointermove', onPointerMove)
-  document.documentElement.removeEventListener('pointerleave', clearPointer)
-  window.removeEventListener('blur', clearPointer)
-  window.removeEventListener('resize', schedulePointerOverlap)
-  if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame)
 })
 
 function pinLeavingToast(element: Element) {
-  if (element instanceof HTMLElement) element.style.top = `${element.offsetTop}px`
+  if (element instanceof HTMLElement && element.parentElement) {
+    const bottom = element.parentElement.offsetHeight - element.offsetTop - element.offsetHeight
+    element.style.bottom = `${bottom}px`
+  }
 }
 </script>
 
 <template>
   <TransitionGroup
-    ref="stack"
     tag="div"
     name="toast"
-    class="toast-stack position-fixed pointer-events-none d-flex flex-column"
+    class="toast-stack position-fixed d-flex flex-column"
     aria-label="操作通知"
     :style="[
       mainStyles,
@@ -121,8 +76,6 @@ function pinLeavingToast(element: Element) {
       },
     ]"
     @before-leave="pinLeavingToast"
-    @after-enter="schedulePointerOverlap"
-    @after-leave="schedulePointerOverlap"
   >
     <div v-for="toast in toasts.visible" :key="toast.id">
       <v-snackbar
@@ -130,15 +83,15 @@ function pinLeavingToast(element: Element) {
         :timeout="-1"
         :transition="false"
         :min-width="0"
-        :height="toastHeight"
+        :min-height="toastMinHeight"
         :content-props="{ class: 'position-relative w-100 ma-0 border' }"
         attach
         color="surface"
-        location="top end"
+        location="bottom end"
         class="position-static ma-0 pa-0"
         @update:model-value="(open) => !open && toasts.dismiss(toast.id)"
       >
-        <div class="d-flex align-start ga-2">
+        <div class="d-flex align-center ga-2">
           <v-icon :icon="icons[toast.type]" :color="toast.type" size="small" />
           <span class="toast-message text-break" :title="toast.message">{{ toast.message }}</span>
         </div>
@@ -150,12 +103,23 @@ function pinLeavingToast(element: Element) {
           class="toast-countdown position-absolute bottom-0 left-0"
           aria-hidden="true"
         />
-        <template v-if="toast.action" #actions>
+        <template #actions>
           <v-btn
+            v-if="toast.action"
             :text="toast.action.label"
             size="small"
             variant="text"
             @click="toasts.runAction(toast.id)"
+          />
+          <v-btn
+            icon="mdi-close"
+            :aria-label="`关闭通知：${toast.message}`"
+            title="关闭通知"
+            size="small"
+            density="compact"
+            variant="text"
+            class="pa-0"
+            @click="toasts.dismiss(toast.id)"
           />
         </template>
       </v-snackbar>
@@ -166,32 +130,29 @@ function pinLeavingToast(element: Element) {
 <style scoped>
 .toast-stack {
   z-index: 10000;
-  inset: calc(var(--v-layout-top, 0px) + var(--toast-inset)) var(--toast-inset) auto auto;
+  inset: auto var(--toast-inset) calc(var(--v-layout-bottom, 0px) + var(--toast-inset)) auto;
   width: min(380px, calc(100% - 2 * var(--toast-inset)));
+  max-height: calc(
+    100dvh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px) - 2 * var(--toast-inset)
+  );
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .toast-stack :deep(.v-snackbar__content) {
   min-width: 0;
-}
-
-.toast-stack :deep(.v-snackbar__wrapper),
-.toast-stack :deep(.v-snackbar__wrapper *) {
-  pointer-events: none !important;
+  padding: 4px 8px;
 }
 
 .toast-stack :deep(.v-snackbar__wrapper) {
-  transition: opacity 120ms ease;
-}
-
-.toast-stack :deep(.toast-pointer-over) {
-  opacity: 0.35;
+  pointer-events: auto;
 }
 
 .toast-message {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  font-size: 0.8125rem;
+  line-height: 18px;
+  min-width: 0;
+  white-space: pre-wrap;
 }
 
 .toast-countdown {

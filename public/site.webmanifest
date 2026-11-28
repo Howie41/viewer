@@ -1,0 +1,12 @@
+{
+  "name": "Viewer",
+  "short_name": "Viewer",
+  "icons": [
+    {
+      "src": "viewer.png",
+      "sizes": "1254x1254",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
