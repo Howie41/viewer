@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import LogColumnResizeHandle from '@/features/debug-log/components/LogColumnResizeHandle.vue'
+import LogHighlightedText from '@/features/debug-log/components/LogHighlightedText.vue'
 import DebugLogToolbar from '@/features/debug-log/components/DebugLogToolbar.vue'
 import { formatLogReceivedTime } from '@/features/debug-log/services/logReceivedTime'
 import type { FormattedLogRow } from '@/features/debug-log/services/logCsvExport'
@@ -200,7 +201,10 @@ watch(
               role="cell"
               :title="item.fields[column - 1]"
             >
-              {{ item.fields[column - 1] }}
+              <LogHighlightedText
+                :text="item.fields[column - 1] ?? ''"
+                :query="search.column === -1 || search.column === column - 1 ? search.query : ''"
+              />
             </span>
           </div>
         </template>
