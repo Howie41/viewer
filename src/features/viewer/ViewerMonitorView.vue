@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useDisplay } from 'vuetify'
 import ViewerChannelActions from '@/features/viewer/components/ViewerChannelActions.vue'
 import ViewerChannelChart from '@/features/viewer/components/ViewerChannelChart.vue'
 import ViewerToolbar from '@/features/viewer/components/ViewerToolbar.vue'
@@ -13,6 +14,7 @@ import { useToastStore } from '@/stores/toast'
 
 defineProps<{ active: boolean }>()
 
+const { mdAndUp } = useDisplay()
 const viewerStore = useViewerStore()
 const preferences = useViewerMonitorPreferencesStore()
 const toast = useToastStore()
@@ -70,10 +72,11 @@ async function refreshChannels() {
       />
     </div>
   </Teleport>
-  <v-container fluid class="pa-3">
+  <v-container fluid class="monitor-panel pa-3" :class="{ 'monitor-panel--wide': mdAndUp }">
     <template v-if="preferences.layout === 'combined'">
       <ViewerChannelChart
         combined
+        :fill-height="mdAndUp"
         title="混合视图"
         :channels="combinedChannels"
         :paused="allPaused"
@@ -81,7 +84,7 @@ async function refreshChannels() {
         :history-duration-ms="viewerStore.historyDurationMs"
         :time-window-ms="timeWindowMs"
       />
-      <v-row dense class="mt-2">
+      <v-row dense class="monitor-channel-list mt-2">
         <v-col v-for="{ channel } in channels" :key="channel.id" cols="12" sm="6" lg="3">
           <v-card variant="tonal">
             <v-card-title class="d-flex align-center text-subtitle-1">
@@ -99,14 +102,16 @@ async function refreshChannels() {
       </v-row>
     </template>
 
-    <v-row v-else dense>
+    <v-row v-else dense class="monitor-grid">
       <v-col
         v-for="{ channel, displayChannel, paused } in channels"
         :key="channel.id"
+        class="monitor-chart-cell"
         cols="12"
         md="6"
       >
         <ViewerChannelChart
+          :fill-height="mdAndUp"
           :title="getChannelTitle(channel.id, channel.objectId)"
           :channels="[displayChannel]"
           :paused="paused"
@@ -131,3 +136,25 @@ async function refreshChannels() {
   <ViewerObjectDialog v-model="objectDialogOpen" />
   <ViewerParametersDialog v-model="parametersDialogOpen" :object-id="selectedObjectId" />
 </template>
+
+<style scoped>
+.monitor-panel--wide {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px));
+  min-height: 480px;
+}
+.monitor-panel--wide .monitor-grid {
+  flex: 1;
+  min-height: 0;
+}
+.monitor-panel--wide .monitor-grid > .monitor-chart-cell {
+  display: flex;
+  flex-direction: column;
+  height: 50%;
+  min-height: 0;
+}
+.monitor-panel--wide .monitor-channel-list {
+  flex: 0 0 auto;
+}
+</style>

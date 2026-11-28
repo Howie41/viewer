@@ -14,12 +14,13 @@ const props = withDefaults(
     channels: readonly viewer.Channel[]
     title: string
     combined?: boolean
+    fillHeight?: boolean
     paused?: boolean
     followRequest: number
     historyDurationMs: number
     timeWindowMs: number
   }>(),
-  { combined: false, paused: false },
+  { combined: false, paused: false, fillHeight: false },
 )
 
 const emit = defineEmits<{ 'update:paused': [paused: boolean] }>()
@@ -514,7 +515,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="expanded" class="channel-chart-scrim" @click="expanded = false" />
-  <v-card :class="{ 'channel-chart--expanded': expanded }">
+  <v-card :class="{ 'channel-chart--expanded': expanded, 'channel-chart--fill': fillHeight }">
     <v-card-title class="d-flex align-center">
       <span>{{ title }}</span>
       <v-spacer />
@@ -552,7 +553,7 @@ onBeforeUnmount(() => {
         />
         <v-responsive
           class="chart-responsive"
-          :aspect-ratio="expanded ? undefined : combined ? 16 / 6 : 16 / 7"
+          :aspect-ratio="expanded || fillHeight ? undefined : combined ? 16 / 6 : 16 / 7"
         >
           <div class="chart-stage">
             <div
@@ -597,6 +598,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.channel-chart--fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.channel-chart--fill .chart-body,
+.channel-chart--fill .chart-plot-row,
+.channel-chart--fill .chart-responsive {
+  flex: 1;
+  min-height: 0;
+}
+
 .chart-body {
   display: flex;
   flex-direction: column;
