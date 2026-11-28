@@ -1,49 +1,25 @@
 <script setup lang="ts">
 import type * as viewer from '@/viewer'
-
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
-import * as echarts from 'echarts/core'
-import {
-  DataZoomComponent,
-  GraphicComponent,
-  GridComponent,
-  LegendComponent,
-  LegendScrollComponent,
-  TooltipComponent,
-} from 'echarts/components'
-import { LineChart } from 'echarts/charts'
-import { CanvasRenderer } from 'echarts/renderers'
-import type { EChartsCoreOption } from 'echarts/core'
+import uPlot from 'uplot'
+import 'uplot/dist/uPlot.min.css'
 import { UNUSED_OBJECT_ID } from '@/protocol/viewerProtocol'
-
-import type { ViewerYAxisRange } from '@/stores/viewerMonitorPreferences'
+import { ViewerHistoryRange } from './viewerHistoryRange'
+import ViewerViewportScrollbar from './ViewerViewportScrollbar.vue'
 import { buildSeriesData, findNearestSample, sliceChartSamples } from './viewerChartSamples'
-
-echarts.use([
-  DataZoomComponent,
-  GraphicComponent,
-  GridComponent,
-  LegendComponent,
-  LegendScrollComponent,
-  TooltipComponent,
-  LineChart,
-  CanvasRenderer,
-])
 
 const props = withDefaults(
   defineProps<{
     channels: readonly viewer.Channel[]
     title: string
-    subtitle?: string
     combined?: boolean
     paused?: boolean
     followRequest: number
     historyDurationMs: number
     timeWindowMs: number
-    yAxisRange?: ViewerYAxisRange
   }>(),
-  { subtitle: '', combined: false, paused: false, yAxisRange: undefined },
+  { combined: false, paused: false },
 )
 
 const emit = defineEmits<{ 'update:paused': [paused: boolean] }>()
@@ -54,25 +30,64 @@ const viewportOverscanRatio = 2
 const channelColors = ['primary', 'warning', 'success', 'chart-channel-4']
 const valueKeys = ['ref', 'measure'] as const
 type ValueKey = (typeof valueKeys)[number]
-
 const theme = useTheme()
 const chartElement = ref<HTMLDivElement>()
 const followingLatest = ref(true)
 const expanded = ref(false)
 const visibleDurationMs = ref(props.timeWindowMs)
+const viewportRange = ref({ min: 0, max: 0, start: 0, end: 0 })
+const horizontalScrollbarInsets = ref({ start: 0, end: 0 })
+const verticalRange = ref({ min: -1, max: 1, start: -1, end: 1 })
+const minimumVerticalExtent = computed(() =>
+  Math.max(
+    (verticalRange.value.max - verticalRange.value.min) / 1_000_000,
+    Number.EPSILON *
+      Math.max(1, Math.abs(verticalRange.value.min), Math.abs(verticalRange.value.max)) *
+      16,
+  ),
+)
+const historyValueRange = new ViewerHistoryRange()
+let followYMinimum = true
+let followYMaximum = true
 const activeChannels = computed(() =>
-  props.channels.filter(({ objectId }) => objectId !== UNUSED_OBJECT_ID),
+  props.channels.filter((channel) => channel.objectId !== UNUSED_OBJECT_ID),
 )
 const active = computed(() => activeChannels.value.length > 0)
-const isDark = computed(() => theme.global.current.value.dark)
-
-let chart: echarts.ECharts | undefined
+const seriesDefinitions = computed(() =>
+  activeChannels.value.flatMap(({ id }) =>
+    valueKeys.map((key) => ({
+      id,
+      key,
+      name: seriesName(id, key),
+      color: seriesColor(id, key),
+    })),
+  ),
+)
+const tooltip = ref<{
+  timestamp: number
+  left: number
+  top: number
+  rows: { name: string; color: string; value: string }[]
+}>()
+let chart: uPlot | undefined
+let chartSignature = ''
 let resizeObserver: ResizeObserver | undefined
-let resizeFrame: number | undefined
-let dataZoomFrame: number | undefined
-let pendingDataZoomEvent: unknown
+let renderFrame: number | undefined
+let interaction: AbortController | undefined
+let drag:
+  | {
+      pointerId: number
+      x: number
+      y: number
+      end: number
+      duration: number
+      yMin: number
+      yMax: number
+      horizontal: boolean
+      vertical: boolean
+    }
+  | undefined
 const displayedSamples = new Map<number, viewer.Sample[]>()
-let selectedSeries: Record<string, boolean> = {}
 let historyStartTimestamp = 0
 let latestTimestamp = 0
 let viewStartTimestamp = 0
@@ -91,6 +106,7 @@ function syncData() {
     latestTimestamp = 0
     viewStartTimestamp = 0
     viewEndTimestamp = 1000
+    viewportRange.value = { min: 0, max: 0, start: 0, end: 0 }
     return
   }
 
@@ -108,6 +124,12 @@ function syncData() {
   }
 
   viewStartTimestamp = Math.max(historyStartTimestamp, viewEndTimestamp - visibleDurationMs.value)
+  viewportRange.value = {
+    min: historyStartTimestamp,
+    max: latestTimestamp,
+    start: viewStartTimestamp,
+    end: viewEndTimestamp,
+  }
   const overscanDuration = visibleDurationMs.value * viewportOverscanRatio
   for (const { channel, start, end } of ranges) {
     const bufferedStart = Math.max(start, viewStartTimestamp - overscanDuration)
@@ -134,356 +156,359 @@ function seriesColor(channelId: number, key: ValueKey) {
       : colors.success
 }
 
-function formatTooltip(params: unknown) {
-  const entry = (Array.isArray(params) ? params[0] : params) as { axisValue?: number } | undefined
-  const timestamp = Number(entry?.axisValue)
-  if (!Number.isFinite(timestamp)) return ''
+function alignedData(): uPlot.AlignedData {
+  const limit = Math.max(200, Math.floor((chartElement.value?.clientWidth ?? 800) * pointsPerPixel))
+  const tables: uPlot.AlignedData[] = seriesDefinitions.value.map(({ id, key }) => {
+    const points = buildSeriesData(displayedSamples.get(id) ?? [], key, limit)
+    return [points.map((point) => point[0]!), points.map((point) => point[1]!)]
+  })
+  return tables.length ? uPlot.join(tables) : [[]]
+}
 
-  const lines: string[] = []
-  for (const [id, samples] of displayedSamples) {
-    const sample = findNearestSample(samples, timestamp)
-    if (!sample) continue
+function syncVerticalRange() {
+  const { min, max } = historyValueRange.update(activeChannels.value, props.historyDurationMs)
+  const minimumExtent = Math.max(
+    (max - min) / 1_000_000,
+    Number.EPSILON * Math.max(1, Math.abs(min), Math.abs(max)) * 16,
+  )
+  let start = followYMinimum
+    ? min
+    : Math.max(min, Math.min(verticalRange.value.start, max - minimumExtent))
+  const end = followYMaximum
+    ? max
+    : Math.min(max, Math.max(verticalRange.value.end, start + minimumExtent))
+  start = Math.max(min, Math.min(start, end - minimumExtent))
+  verticalRange.value = { min, max, start, end }
+}
+
+function resizeVerticalViewport(start: number, end: number) {
+  const { min, max } = verticalRange.value
+  const extent = Math.min(max - min, Math.max(minimumVerticalExtent.value, end - start))
+  start = Math.max(min, Math.min(start, max - extent))
+  end = start + extent
+  const tolerance = minimumVerticalExtent.value
+  followYMinimum = start - min <= tolerance
+  followYMaximum = max - end <= tolerance
+  verticalRange.value = {
+    min,
+    max,
+    start: followYMinimum ? min : start,
+    end: followYMaximum ? max : end,
+  }
+  tooltip.value = undefined
+  queueRender()
+}
+
+function scrollVerticalViewport(start: number) {
+  resizeVerticalViewport(start, start + verticalRange.value.end - verticalRange.value.start)
+}
+
+function zoomVertical(event: WheelEvent, delta: number, over: HTMLElement) {
+  const { min, max, start, end } = verticalRange.value
+  const ratio = Math.max(
+    0,
+    Math.min(1, (over.getBoundingClientRect().bottom - event.clientY) / over.clientHeight),
+  )
+  const extent = Math.min(
+    max - min,
+    Math.max(
+      minimumVerticalExtent.value,
+      (end - start) * Math.exp(Math.max(-1, Math.min(1, delta * 0.002))),
+    ),
+  )
+  const anchor = start + ratio * (end - start)
+  const nextStart = Math.max(min, Math.min(anchor - ratio * extent, max - extent))
+  resizeVerticalViewport(nextStart, nextStart + extent)
+}
+
+function updateTooltip(plot: uPlot) {
+  const { left, top } = plot.cursor
+  if (left == null || top == null || left < 0 || top < 0 || !active.value || drag) {
+    tooltip.value = undefined
+    return
+  }
+  const timestamp = Math.round(plot.posToVal(left, 'x'))
+  const rows = seriesDefinitions.value.flatMap(({ id, key, name, color }) => {
+    const samples = displayedSamples.get(id) ?? []
     if (
       props.combined &&
-      (timestamp < samples[0]!.timestamp || timestamp > samples.at(-1)!.timestamp)
-    ) {
-      continue
-    }
-    for (const key of valueKeys) {
-      const name = seriesName(id, key)
-      if (selectedSeries[name] === false) continue
-      const color = seriesColor(id, key)
-      lines.push(
-        `<span style="color:${color}">●</span> ${name}&nbsp;&nbsp;${sample[key].toFixed(2)}`,
-      )
-    }
+      (timestamp < (samples[0]?.timestamp ?? Infinity) ||
+        timestamp > (samples.at(-1)?.timestamp ?? -Infinity))
+    )
+      return []
+    const sample = findNearestSample(samples, timestamp)
+    return sample ? [{ name, color: color ?? '', value: sample[key].toFixed(2) }] : []
+  })
+  if (!rows.length) {
+    tooltip.value = undefined
+    return
   }
-
-  return lines.length
-    ? [`<strong>${timestamp.toLocaleString()} ms</strong>`, ...lines].join('<br>')
-    : ''
+  const over = plot.over.getBoundingClientRect()
+  const container = chartElement.value!.getBoundingClientRect()
+  tooltip.value = {
+    timestamp,
+    rows,
+    left: Math.max(0, Math.min(left + over.left - container.left + 12, container.width - 220)),
+    top: Math.max(
+      0,
+      Math.min(top + over.top - container.top + 12, container.height - 30 - rows.length * 20),
+    ),
+  }
 }
 
-function formatDuration(durationMs: number) {
-  if (durationMs < 1000) return `${Math.round(durationMs)} ms`
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(durationMs < 10_000 ? 1 : 0)} s`
-  return `${(durationMs / 60_000).toFixed(durationMs < 600_000 ? 1 : 0)} min`
-}
-
-function getSeriesOption() {
-  const maxPoints = Math.max(200, Math.floor((chart?.getWidth() ?? 800) * pointsPerPixel))
-  return activeChannels.value.flatMap(({ id }) =>
-    valueKeys.map((key) => {
-      const color = seriesColor(id, key)
-      return {
-        id: `${id}-${key}`,
-        name: seriesName(id, key),
-        type: 'line',
-        showSymbol: false,
-        lineStyle: {
-          color,
-          type: key === 'ref' ? 'dashed' : 'solid',
-          width: key === 'ref' ? 1.5 : 2,
-        },
-        itemStyle: { color },
-        animation: false,
-        data: buildSeriesData(displayedSamples.get(id) ?? [], key, maxPoints),
+function bindInteraction(plot: uPlot) {
+  interaction = new AbortController()
+  const { signal } = interaction
+  const over = plot.over
+  over.style.touchAction = 'none'
+  over.addEventListener(
+    'wheel',
+    (event) => {
+      if (!active.value) return
+      event.preventDefault()
+      const oldDuration = viewEndTimestamp - viewStartTimestamp
+      const delta =
+        event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? over.clientWidth : 1)
+      if (event.shiftKey) {
+        zoomVertical(event, delta, over)
+        return
       }
-    }),
+      if (latestTimestamp <= historyStartTimestamp) return
+      const duration = Math.min(
+        latestTimestamp - historyStartTimestamp,
+        Math.max(
+          minimumTimeWindowMs,
+          oldDuration * Math.exp(Math.max(-1, Math.min(1, delta * 0.002))),
+        ),
+      )
+      const ratio = Math.max(
+        0,
+        Math.min(1, (event.clientX - over.getBoundingClientRect().left) / over.clientWidth),
+      )
+      visibleDurationMs.value = duration
+      if (!followingLatest.value) {
+        const anchor = viewStartTimestamp + ratio * oldDuration
+        viewEndTimestamp = anchor + (1 - ratio) * duration
+      }
+      queueRender()
+    },
+    { passive: false, signal },
   )
-}
-
-function getChartOption(): EChartsCoreOption {
-  const colors = theme.global.current.value.colors
-  const fontFamily = chartElement.value
-    ? getComputedStyle(chartElement.value).fontFamily
-    : undefined
-  const textColor = colors['on-surface']
-  const axisColor = colors.secondary
-  const splitLineColor = colors['chart-grid']
-  const axisMinimum = historyStartTimestamp
-  const axisMaximum = Math.max(latestTimestamp, viewEndTimestamp, axisMinimum + 1)
-
-  return {
-    animation: false,
-    textStyle: { color: textColor, fontFamily },
-    tooltip: {
-      show: active.value,
-      trigger: 'axis',
-      backgroundColor: colors.surface,
-      borderColor: splitLineColor,
-      textStyle: { color: textColor, fontFamily },
-      axisPointer: {
-        type: 'cross',
-        snap: true,
-        lineStyle: { color: axisColor },
-        crossStyle: { color: axisColor },
-        label: {
-          backgroundColor: colors['surface-variant'],
-          color: colors['on-surface-variant'],
-        },
-      },
-      formatter: formatTooltip,
-      confine: true,
+  over.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.button !== 0 || !active.value) return
+      drag = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        yMin: verticalRange.value.start,
+        yMax: verticalRange.value.end,
+        horizontal: false,
+        vertical: false,
+        end: viewEndTimestamp,
+        duration: viewEndTimestamp - viewStartTimestamp,
+      }
+      over.setPointerCapture(event.pointerId)
+      tooltip.value = undefined
     },
-    legend: {
-      type: props.combined ? 'scroll' : 'plain',
-      show: active.value,
-      top: 0,
-      right: 8,
-      left: props.combined ? 8 : undefined,
-      data: activeChannels.value.flatMap(({ id }) => valueKeys.map((key) => seriesName(id, key))),
-      textStyle: { color: textColor },
-      pageTextStyle: { color: textColor },
-      pageIconColor: axisColor,
-      pageIconInactiveColor: splitLineColor,
-      inactiveColor: axisColor,
+    { signal },
+  )
+  over.addEventListener(
+    'pointermove',
+    (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return
+      const movementX = event.clientX - drag.x
+      const movementY = event.clientY - drag.y
+      drag.horizontal ||= Math.abs(movementX) >= 2
+      drag.vertical ||= Math.abs(movementY) >= 2
+      if (drag.horizontal) {
+        const end = drag.end - (movementX / over.clientWidth) * drag.duration
+        followingLatest.value = end >= latestTimestamp - Math.max(20, drag.duration * 0.01)
+        viewEndTimestamp = end
+      }
+      if (drag.vertical) {
+        const span = drag.yMax - drag.yMin
+        const start = drag.yMin + (movementY / over.clientHeight) * span
+        resizeVerticalViewport(start, start + span)
+      }
+      if (drag.horizontal || drag.vertical) queueRender()
     },
-
-    grid: { left: 52, right: 20, top: 40, bottom: 48 },
-    dataZoom: active.value
-      ? [
-          {
-            id: 'time-axis-zoom',
-            type: 'inside',
-            xAxisIndex: 0,
-            filterMode: 'none',
-            throttle: 16,
-            zoomOnMouseWheel: true,
-            moveOnMouseMove: true,
-            moveOnMouseWheel: false,
-            startValue: viewStartTimestamp,
-            endValue: viewEndTimestamp,
-            minValueSpan: minimumTimeWindowMs,
-          },
-        ]
-      : [],
-    xAxis: {
-      type: 'value',
-      name: 'Timestamp (ms)',
-      nameTextStyle: { color: textColor },
-      nameLocation: 'middle',
-      nameGap: 30,
-      min: active.value ? axisMinimum : 0,
-      max: active.value ? axisMaximum : 1000,
-      minInterval: 1,
-      axisLabel: {
-        color: textColor,
-        formatter: (value: number) => Math.round(value).toLocaleString(),
-      },
-      axisLine: { lineStyle: { color: axisColor } },
-      splitLine: { lineStyle: { color: splitLineColor } },
-    },
-    yAxis: {
-      type: 'value',
-      min: props.yAxisRange?.min ?? null,
-      max: props.yAxisRange?.max ?? null,
-      scale: !props.yAxisRange,
-      axisLabel: {
-        color: textColor,
-        showMinLabel: props.yAxisRange ? true : null,
-        showMaxLabel: props.yAxisRange ? true : null,
-      },
-      axisLine: { lineStyle: { color: axisColor } },
-      splitLine: { lineStyle: { color: splitLineColor } },
-    },
-    graphic: active.value
-      ? []
-      : [
-          {
-            type: 'text',
-            left: 'center',
-            top: 'middle',
-            style: {
-              text: props.combined ? '四个通道均未绑定监视对象' : '未绑定监视对象',
-              fill: textColor,
-              fontSize: 14,
-              fontFamily,
-            },
-          },
-        ],
-    series: getSeriesOption(),
+    { signal },
+  )
+  const endDrag = () => {
+    drag = undefined
   }
+  over.addEventListener('pointerup', endDrag, { signal })
+  over.addEventListener('pointercancel', endDrag, { signal })
+  over.addEventListener('lostpointercapture', endDrag, { signal })
+  over.addEventListener(
+    'pointerleave',
+    () => {
+      tooltip.value = undefined
+    },
+    { signal },
+  )
+  over.addEventListener('dblclick', followLatest, { signal })
 }
 
 function renderChart() {
-  chart?.setOption(getChartOption(), {
-    lazyUpdate: true,
-    replaceMerge: ['series', 'graphic', 'dataZoom'],
+  const element = chartElement.value
+  if (!element || element.clientWidth === 0 || element.clientHeight === 0) return
+  syncData()
+  syncVerticalRange()
+  const colors = theme.global.current.value.colors
+  const font = `12px ${getComputedStyle(element).fontFamily}`
+  const signature = JSON.stringify([seriesDefinitions.value, colors, font])
+  if (chart && signature !== chartSignature) {
+    interaction?.abort()
+    drag = undefined
+    chart.destroy()
+    chart = undefined
+  }
+  const data = alignedData()
+  if (!chart) {
+    chartSignature = signature
+    chart = new uPlot(
+      {
+        width: element.clientWidth,
+        height: element.clientHeight,
+        padding: [10, 16, 0, 0],
+        legend: { show: false },
+        select: { show: false, left: 0, top: 0, width: 0, height: 0 },
+        cursor: { drag: { x: false, y: false, setScale: false }, bind: { dblclick: () => null } },
+        scales: { x: { time: false, auto: false }, y: { auto: false } },
+        axes: [
+          {
+            font,
+            stroke: colors['on-surface'],
+            size: 32,
+            values: (_plot, splits) => splits.map((value) => Math.round(value).toLocaleString()),
+            grid: { stroke: colors['chart-grid'] },
+            ticks: { stroke: colors.secondary },
+          },
+          {
+            font,
+            stroke: colors['on-surface'],
+            size: 56,
+            grid: { stroke: colors['chart-grid'] },
+            ticks: { stroke: colors.secondary },
+          },
+        ],
+        series: [
+          {},
+          ...seriesDefinitions.value.map(({ name, key, color }) => ({
+            label: name,
+            stroke: color,
+            width: key === 'ref' ? 1.5 : 2,
+            dash: key === 'ref' ? [6, 4] : [],
+            spanGaps: true,
+            points: { show: false },
+          })),
+        ],
+        hooks: { setCursor: [updateTooltip] },
+      },
+      data,
+      element,
+    )
+    bindInteraction(chart)
+  } else if (chart.width !== element.clientWidth || chart.height !== element.clientHeight) {
+    chart.setSize({ width: element.clientWidth, height: element.clientHeight })
+  }
+  chart.batch(() => {
+    chart!.setData(data, false)
+    chart!.setScale('x', {
+      min: viewStartTimestamp,
+      max: Math.max(viewStartTimestamp + 1, viewEndTimestamp),
+    })
+    chart!.setScale('y', { min: verticalRange.value.start, max: verticalRange.value.end })
+  })
+  const plotLeft = chart.bbox.left / uPlot.pxRatio
+  const plotWidth = chart.bbox.width / uPlot.pxRatio
+  const rowWidth = element.closest('.chart-plot-row')?.clientWidth ?? element.clientWidth
+  horizontalScrollbarInsets.value = {
+    start: Math.max(0, rowWidth - element.clientWidth + plotLeft),
+    end: Math.max(0, chart.width - plotLeft - plotWidth),
+  }
+}
+
+function queueRender() {
+  if (renderFrame !== undefined) return
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = undefined
+    renderChart()
   })
 }
-
-function renderVisibleSeries() {
-  chart?.setOption(
-    { series: getSeriesOption() },
-    {
-      lazyUpdate: false,
-      replaceMerge: ['series'],
-    },
-  )
+function scrollViewport(start: number) {
+  const duration = viewportRange.value.end - viewportRange.value.start
+  visibleDurationMs.value = duration
+  viewEndTimestamp = start + duration
+  followingLatest.value = latestTimestamp - viewEndTimestamp <= 1
+  tooltip.value = undefined
+  queueRender()
 }
-
+function resizeViewport(start: number, end: number) {
+  visibleDurationMs.value = Math.max(minimumTimeWindowMs, end - start)
+  viewEndTimestamp = end
+  followingLatest.value = latestTimestamp - end <= 1
+  tooltip.value = undefined
+  queueRender()
+}
 function followLatest() {
-  if (dataZoomFrame !== undefined) window.cancelAnimationFrame(dataZoomFrame)
-  dataZoomFrame = undefined
-  pendingDataZoomEvent = undefined
   followingLatest.value = true
-  syncData()
-  renderChart()
+  queueRender()
 }
-
 function togglePlayback() {
   if (props.paused || !followingLatest.value) {
     emit('update:paused', false)
     followLatest()
-    return
-  }
-  emit('update:paused', true)
+  } else emit('update:paused', true)
 }
-
-function handleLegendSelection(event: unknown) {
-  selectedSeries = (event as { selected: Record<string, boolean> }).selected
-}
-
-function applyDataZoom(event: unknown) {
-  const dataZoomEvent = event as {
-    start?: number
-    end?: number
-    startValue?: number
-    endValue?: number
-    batch?: Array<{
-      start?: number
-      end?: number
-      startValue?: number
-      endValue?: number
-    }>
-  }
-  const range = dataZoomEvent.batch?.[0] ?? dataZoomEvent
-  const axisMinimum = historyStartTimestamp
-  const axisMaximum = Math.max(latestTimestamp, viewEndTimestamp, axisMinimum + 1)
-  const axisDuration = axisMaximum - axisMinimum
-  const startValue = Math.round(
-    typeof range.startValue === 'number'
-      ? range.startValue
-      : axisMinimum + ((range.start ?? 0) / 100) * axisDuration,
-  )
-  const endValue = Math.round(
-    typeof range.endValue === 'number'
-      ? range.endValue
-      : axisMinimum + ((range.end ?? 100) / 100) * axisDuration,
-  )
-
-  const nextDuration = Math.round(
-    Math.min(axisDuration, Math.max(minimumTimeWindowMs, endValue - startValue)),
-  )
-  const durationChanged =
-    Math.abs(nextDuration - visibleDurationMs.value) > Math.max(2, visibleDurationMs.value * 0.005)
-
-  if (followingLatest.value && durationChanged) {
-    visibleDurationMs.value = nextDuration
-    viewEndTimestamp = latestTimestamp
-  } else {
-    const atLatest = latestTimestamp - endValue <= Math.max(20, nextDuration * 0.01)
-    visibleDurationMs.value = nextDuration
-    followingLatest.value = atLatest
-    viewEndTimestamp = atLatest ? latestTimestamp : endValue
-  }
-
-  syncData()
-  renderVisibleSeries()
-}
-
-function handleDataZoom(event: unknown) {
-  pendingDataZoomEvent = event
-  if (dataZoomFrame !== undefined) return
-
-  dataZoomFrame = window.requestAnimationFrame(() => {
-    dataZoomFrame = undefined
-    const latestEvent = pendingDataZoomEvent
-    pendingDataZoomEvent = undefined
-    applyDataZoom(latestEvent)
-  })
-}
-
 function toggleExpanded() {
   expanded.value = !expanded.value
 }
-
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && expanded.value) expanded.value = false
+  if (event.key === 'Escape') expanded.value = false
 }
-
 watch(
   () => props.channels,
   (channels, previous) => {
-    const bindingChanged = channels.some(
+    const changed = channels.some(
       (channel, index) => channel.objectId !== previous[index]?.objectId,
     )
-    if (bindingChanged && !props.combined) {
-      followLatest()
-    } else if (
-      bindingChanged ||
-      (followingLatest.value && channels.some((channel, index) => channel !== previous[index]))
-    ) {
-      syncData()
-      renderChart()
+    if (changed) {
+      followYMinimum = true
+      followYMaximum = true
     }
+    if (changed && !props.combined) followingLatest.value = true
+    queueRender()
   },
 )
 watch(() => props.followRequest, followLatest)
-syncData()
-
 watch(
   () => props.timeWindowMs,
   (duration) => {
     visibleDurationMs.value = duration
-    syncData()
-    renderChart()
+    queueRender()
   },
 )
-watch(
-  () => props.historyDurationMs,
-  () => {
-    syncData()
-    renderChart()
-  },
-)
-watch([isDark, () => props.yAxisRange], renderChart)
-
+watch(() => props.historyDurationMs, queueRender)
+watch(() => theme.global.current.value, queueRender)
 onMounted(async () => {
   await nextTick()
-  if (!chartElement.value) return
-  // 在线字体加载后刷新 Canvas，初始化时直接使用可用的回退字体。
-  document.fonts.addEventListener('loadingdone', renderChart)
-
-  chart = echarts.init(chartElement.value, undefined, {
-    renderer: 'canvas',
-    useDirtyRect: true,
-  })
-  chart.on('datazoom', handleDataZoom)
-  chart.on('legendselectchanged', handleLegendSelection)
-  resizeObserver = new ResizeObserver(() => {
-    if (resizeFrame !== undefined) return
-    resizeFrame = window.requestAnimationFrame(() => {
-      resizeFrame = undefined
-      chart?.resize()
-      renderChart()
-    })
-  })
-  resizeObserver.observe(chartElement.value)
+  document.fonts.addEventListener('loadingdone', queueRender)
   window.addEventListener('keydown', handleKeydown)
+  resizeObserver = new ResizeObserver(queueRender)
+  if (chartElement.value) resizeObserver.observe(chartElement.value)
   renderChart()
 })
-
 onBeforeUnmount(() => {
-  document.fonts.removeEventListener('loadingdone', renderChart)
-  resizeObserver?.disconnect()
+  document.fonts.removeEventListener('loadingdone', queueRender)
   window.removeEventListener('keydown', handleKeydown)
-  if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame)
-  if (dataZoomFrame !== undefined) window.cancelAnimationFrame(dataZoomFrame)
-  chart?.off('datazoom', handleDataZoom)
-  chart?.off('legendselectchanged', handleLegendSelection)
-  chart?.dispose()
+  resizeObserver?.disconnect()
+  interaction?.abort()
+  if (renderFrame !== undefined) cancelAnimationFrame(renderFrame)
+  chart?.destroy()
 })
 </script>
 
@@ -514,30 +539,108 @@ onBeforeUnmount(() => {
         @click="togglePlayback"
       />
     </v-card-title>
-    <v-card-subtitle>
-      {{ subtitle }}
-      <template v-if="active">
-        · 窗口 {{ formatDuration(visibleDurationMs) }} ·
-        {{ paused ? '已暂停' : followingLatest ? '实时跟随' : '历史回看' }}
-      </template>
-    </v-card-subtitle>
 
     <v-card-text class="chart-body pa-2">
-      <v-responsive
-        class="chart-responsive"
-        :aspect-ratio="expanded ? undefined : combined ? 16 / 6 : 16 / 7"
-      >
-        <div
-          ref="chartElement"
-          class="h-100 w-100"
-          :aria-label="`${title}图表，可使用滚轮缩放时间轴并拖动平移`"
+      <div class="chart-plot-row">
+        <ViewerViewportScrollbar
+          vertical
+          unit=""
+          v-bind="verticalRange"
+          :minimum-extent="minimumVerticalExtent"
+          @scroll="scrollVerticalViewport"
+          @resize="resizeVerticalViewport"
         />
-      </v-responsive>
+        <v-responsive
+          class="chart-responsive"
+          :aspect-ratio="expanded ? undefined : combined ? 16 / 6 : 16 / 7"
+        >
+          <div class="chart-stage">
+            <div
+              ref="chartElement"
+              class="h-100 w-100"
+              :aria-label="`${title}图表，滚轮缩放横轴，Shift 加滚轮缩放纵轴，拖动平移横纵轴`"
+            />
+            <div v-if="!active" class="chart-empty text-medium-emphasis">
+              {{ combined ? '四个通道均未绑定监视对象' : '未绑定监视对象' }}
+            </div>
+            <div
+              v-if="tooltip"
+              class="chart-tooltip bg-surface border rounded px-2 py-1 text-caption"
+              :style="{ left: `${tooltip.left}px`, top: `${tooltip.top}px` }"
+              role="tooltip"
+            >
+              <strong>{{ tooltip.timestamp.toLocaleString() }} tick</strong>
+              <div v-for="row in tooltip.rows" :key="row.name" class="d-flex ga-2">
+                <span :style="{ color: row.color }">●</span><span>{{ row.name }}</span
+                ><span class="ml-auto">{{ row.value }}</span>
+              </div>
+            </div>
+          </div>
+        </v-responsive>
+      </div>
+      <div
+        class="chart-horizontal-scrollbar"
+        :style="{
+          marginInlineStart: `${horizontalScrollbarInsets.start}px`,
+          marginInlineEnd: `${horizontalScrollbarInsets.end}px`,
+        }"
+      >
+        <ViewerViewportScrollbar
+          v-bind="viewportRange"
+          :minimum-extent="minimumTimeWindowMs"
+          @scroll="scrollViewport"
+          @resize="resizeViewport"
+        />
+      </div>
     </v-card-text>
   </v-card>
 </template>
 
 <style scoped>
+.chart-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.chart-horizontal-scrollbar {
+  flex-shrink: 0;
+}
+
+.chart-plot-row {
+  display: flex;
+  min-height: 0;
+}
+.channel-chart--expanded .chart-plot-row {
+  flex: 1;
+}
+
+.chart-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.chart-tooltip {
+  position: absolute;
+  z-index: 1;
+  width: 220px;
+  max-width: 100%;
+  pointer-events: none;
+}
+.chart-stage :deep(.uplot) {
+  font-family: inherit;
+}
+.chart-stage :deep(.u-cursor-x),
+.chart-stage :deep(.u-cursor-y) {
+  border-color: rgb(var(--v-theme-secondary));
+}
+
 .channel-chart-scrim {
   position: fixed;
   z-index: 2399;

@@ -238,7 +238,7 @@ Viewer 使用独立的帧类型编号。旧 PID 类型 `0x01~0x03`、`0x81~0x84`
 | --- | --- | --- | --- |
 | `0` | SOF | `uint8` | `0xA5` |
 | `1` | Type | `uint8` | `0xC8` |
-| `2~5` | Timestamp | `uint32` | RTOS 毫秒时间戳，假定使用期间不会回绕 |
+| `2~5` | Timestamp | `uint32` | RTOS 原始 tick，界面直接显示 tick 数值，假定使用期间不会回绕 |
 | `6~14` | Channel 0 | 9 bytes | 通道 0 数据 |
 | `15~23` | Channel 1 | 9 bytes | 通道 1 数据 |
 | `24~32` | Channel 2 | 9 bytes | 通道 2 数据 |
@@ -341,7 +341,7 @@ A5 CB 00 00
 08 40
 ```
 
-### 8.6 MONITOR，时间戳 1000 ms
+### 8.6 MONITOR，时间戳 1000 tick
 
 通道 0 绑定监视对象 0，`ref = 1.5`、`measure = 2.5`，其余通道未使用。
 

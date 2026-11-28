@@ -27,17 +27,13 @@ const allPaused = computed(
 )
 const canConfigureObject = computed(() => viewerStore.connected && !viewerStore.requestPending)
 const timeWindowMs = computed(() => Math.min(30_000, viewerStore.historyDurationMs))
-const fixedYAxisRange = computed(() =>
-  preferences.yAxis.mode === 'fixed' ? preferences.yAxis : undefined,
-)
 const objectDialogOpen = ref(false)
 const parametersDialogOpen = ref(false)
 const selectedObjectId = ref<number>()
 
-function getObjectLabel(objectId: number) {
-  if (objectId === UNUSED_OBJECT_ID) return '未使用（监视对象 ID：0xFF）'
+function getChannelTitle(channelId: number, objectId: number) {
   const name = viewerStore.getObject(objectId)?.name
-  return `监视对象 ID：${objectId}${name ? ` · ${name}` : ''}`
+  return name ? `通道 ${channelId} - ${name}` : `通道 ${channelId}`
 }
 
 function openObjectParameters(objectId: number) {
@@ -79,19 +75,17 @@ async function refreshChannels() {
       <ViewerChannelChart
         combined
         title="混合视图"
-        subtitle="通道按颜色区分 · ref 虚线 · measure 实线"
         :channels="combinedChannels"
         :paused="allPaused"
         :follow-request="followRequest"
         :history-duration-ms="viewerStore.historyDurationMs"
         :time-window-ms="timeWindowMs"
-        :y-axis-range="fixedYAxisRange"
       />
       <v-row dense class="mt-2">
-        <v-col v-for="{ channel, paused } in channels" :key="channel.id" cols="12" sm="6" lg="3">
+        <v-col v-for="{ channel } in channels" :key="channel.id" cols="12" sm="6" lg="3">
           <v-card variant="tonal">
             <v-card-title class="d-flex align-center text-subtitle-1">
-              通道 {{ channel.id }}
+              {{ getChannelTitle(channel.id, channel.objectId) }}
               <v-spacer />
               <ViewerChannelActions
                 :channel-id="channel.id"
@@ -100,9 +94,6 @@ async function refreshChannels() {
                 @tune-object="openObjectParameters"
               />
             </v-card-title>
-            <v-card-subtitle class="pb-3">
-              {{ getObjectLabel(channel.objectId) }}{{ paused ? ' · 已暂停' : '' }}
-            </v-card-subtitle>
           </v-card>
         </v-col>
       </v-row>
@@ -116,14 +107,12 @@ async function refreshChannels() {
         md="6"
       >
         <ViewerChannelChart
-          :title="`通道 ${channel.id}`"
-          :subtitle="getObjectLabel(channel.objectId)"
+          :title="getChannelTitle(channel.id, channel.objectId)"
           :channels="[displayChannel]"
           :paused="paused"
           :follow-request="followRequest"
           :history-duration-ms="viewerStore.historyDurationMs"
           :time-window-ms="timeWindowMs"
-          :y-axis-range="fixedYAxisRange"
           @update:paused="setPaused(channel, $event)"
         >
           <template #actions>
