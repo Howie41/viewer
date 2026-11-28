@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import LogColumnResizeHandle from '@/features/debug-log/components/LogColumnResizeHandle.vue'
 import DebugLogToolbar from '@/features/debug-log/components/DebugLogToolbar.vue'
+import { formatLogReceivedTime } from '@/features/debug-log/services/logReceivedTime'
 import type { FormattedLogRow } from '@/features/debug-log/services/logCsvExport'
 import { useDebugLogStore } from '@/stores/debugLog'
 import { useToastStore } from '@/stores/toast'
@@ -21,23 +22,26 @@ const props = defineProps<{
   active: boolean
 }>()
 
-const timeFormatter = new Intl.DateTimeFormat('en-GB', {
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-})
-const formattedRows = new WeakMap<(typeof log.rows)[number], FormattedLogRow>()
-const rows = computed(() =>
-  log.rows.map((row) => {
+const today = ref(new Date().setHours(0, 0, 0, 0))
+const dateTimer = window.setInterval(() => {
+  today.value = new Date().setHours(0, 0, 0, 0)
+}, 1000)
+onScopeDispose(() => window.clearInterval(dateTimer))
+const formattedRows = new WeakMap<
+  (typeof log.rows)[number],
+  { day: number; formatted: FormattedLogRow }
+>()
+const rows = computed(() => {
+  const day = today.value
+  return log.rows.map((row) => {
     const cached = formattedRows.get(row)
-    if (cached) return cached
-    const fields = [timeFormatter.format(row.receivedAt), ...row.text.split('\t')]
+    if (cached?.day === day) return cached.formatted
+    const fields = [formatLogReceivedTime(row.receivedAt, day), ...row.text.split('\t')]
     const formatted = { receivedAt: row.receivedAt, fields }
-    formattedRows.set(row, formatted)
+    formattedRows.set(row, { day, formatted })
     return formatted
-  }),
-)
+  })
+})
 
 function clearLogs() {
   const count = log.rows.length
@@ -65,7 +69,8 @@ const widths = computed(() =>
   Array.from(
     { length: columnCount.value },
     (_, index) =>
-      columnWidths.value[index] ?? (index > 0 && index === columnCount.value - 1 ? 480 : 112),
+      columnWidths.value[index] ??
+      (index === 0 ? 224 : index === columnCount.value - 1 ? 480 : 112),
   ),
 )
 const columnLayout = computed(() => widths.value.map((width) => `${width}px`).join(' '))
